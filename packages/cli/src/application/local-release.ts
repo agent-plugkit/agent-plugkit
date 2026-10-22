@@ -16,7 +16,7 @@ import {
   rmdirSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, posix } from "node:path";
+import { dirname, join, posix } from "node:path";
 import {
   authorizeExistingDirectory,
   resolveAuthorizedPath,
@@ -28,6 +28,7 @@ import {
   resolveRepoContext,
 } from "../utils/helpers.js";
 import { inspectWorkspaceArtifacts } from "./artifact-generation.js";
+import { DSH_MARKET_FILENAME } from "../adapters/dsh.js";
 import {
   runWorkspaceOperation,
 } from "./workspace-operation.js";
@@ -364,12 +365,14 @@ function releaseReadme(
 - \`plugins/\`: 插件源文件以及生成后的 Agent Plugins / Claude Code / Codex manifest
 - 插件根 \`plugin.json\` / \`mcp.json\`: Agent Plugins 1.0 可移植 manifest 与 MCP 配置
 - 插件内 \`.lsp.json\`: Claude Code LSP server 配置（仅 LSP 插件）
+- 插件根 \`package.json\` / \`cordis.patch.yml\` 与 \`lib/skill-provider.js\`: DSH bundle（仅声明 \`platform.dsh\` 的插件）
 - \`.github/plugin/marketplace.json\`: GitHub Copilot / VS Code marketplace manifest
 - \`.cursor-plugin/marketplace.json\`: Cursor marketplace manifest
 - \`.claude-plugin/marketplace.json\`: Claude Code marketplace manifest
 - \`.agents/plugins/marketplace.json\`: Codex repo marketplace manifest
 - \`.grok-plugin/marketplace.json\`: Grok Build marketplace manifest
 - \`marketplace.json\`: GitHub Copilot 优先查找路径使用的根目录兼容镜像（Codex 继续使用 \`.agents/plugins/marketplace.json\`）
+- \`dsh-market.json\`: DSH format 1 market index（仅存在带 \`platform.dsh.release\` 的插件）
 - \`marketplace.yaml\`: marketplace 元数据
 - \`release-manifest.json\`: 本次发布包的元信息
 
@@ -527,6 +530,15 @@ function sourceSnapshotEntries(workspaceDirectory: string): ReleaseSnapshotEntry
       "marketplace.yaml",
       "marketplace.yaml",
     ),
+    ...(existsSync(join(workspaceDirectory, DSH_MARKET_FILENAME))
+      ? [
+          readRequiredFile(
+            workspaceDirectory,
+            DSH_MARKET_FILENAME,
+            DSH_MARKET_FILENAME,
+          ),
+        ]
+      : []),
   ];
 }
 
@@ -711,6 +723,9 @@ export function planLocalRelease(
       grokMarketplace: ".grok-plugin/marketplace.json",
       marketplaceMirror: "marketplace.json",
       marketplaceMetadata: "marketplace.yaml",
+      ...(existsSync(join(context.rootDir, DSH_MARKET_FILENAME))
+        ? { dshMarket: DSH_MARKET_FILENAME }
+        : {}),
     },
   };
   const releaseEntries = [

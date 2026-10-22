@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PluginYaml } from "../schema/plugin-yaml.js";
 import {
   existsSync,
   lstatSync,
@@ -12,6 +13,14 @@ import {
   buildLspConfig,
 } from "../adapters/claude.js";
 import { buildCodexManifest } from "../adapters/codex.js";
+import {
+  buildDshBundleArtifacts,
+  buildDshMarketIndex,
+  DSH_MARKET_FILENAME,
+  isGeneratedDshPackageJson,
+  isSafeDshPatchPath,
+  readGeneratedDshPackageJson,
+} from "../adapters/dsh.js";
 import {
   buildAgentPluginManifest,
   buildAgentPluginMcpConfig,
@@ -50,6 +59,7 @@ export type ArtifactPlatform =
   | "cursor"
   | "github-copilot"
   | "grok"
+  | "dsh"
   | "shared";
 export type ArtifactType =
   | "plugin-manifest"
@@ -57,6 +67,11 @@ export type ArtifactType =
   | "hook-config"
   | "lsp-config"
   | "marketplace-index"
+  | "dsh-market-index"
+  | "dsh-bundle-manifest"
+  | "dsh-bundle-patch"
+  | "dsh-skill-provider"
+  | "dsh-skill-manifest"
   | "compatibility-mirror"
   | "catalog";
 export type ArtifactFreshness = "missing" | "stale" | "fresh";
@@ -92,6 +107,7 @@ export interface PluginBuildPlan {
   readonly mutations: readonly AtomicArtifactMutation[];
   readonly artifacts: readonly PlannedArtifact[];
   readonly absentArtifacts: readonly PlannedAbsentArtifact[];
+  readonly warnings: readonly string[];
 }
 
 export interface MarketplaceIndexPlan {
@@ -101,6 +117,9 @@ export interface MarketplaceIndexPlan {
   readonly expectations: readonly AtomicArtifactExpectation[];
   readonly mutations: readonly AtomicArtifactMutation[];
   readonly artifacts: readonly PlannedArtifact[];
+  readonly absentArtifacts: readonly PlannedAbsentArtifact[];
+  readonly warnings: readonly string[];
+  readonly dshPluginCount: number;
 }
 
 export type ArtifactCommitResult = AtomicArtifactGroupCommitResult;
@@ -195,6 +214,197 @@ function pluginArtifactIdentity(
     type,
     relativePath,
   };
+}
+
+
+interface DshPluginPlanParts {
+  readonly expectations: AtomicArtifactExpectation[];
+  readonly mutations: AtomicArtifactMutation[];
+  readonly artifacts: PlannedArtifact[];
+  readonly absentArtifacts: PlannedAbsentArtifact[];
+  readonly warnings: string[];
+}
+
+function safeGeneratedPatchPath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.replace(/^\.\//u, "");
+  if (
+    normalized.length === 0 ||
+    normalized.startsWith("/") ||
+    normalized.includes("\\") ||
+    normalized.split("/").some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        !/^[A-Za-z0-9._@+-]+$/u.test(segment),
+    )
+  ) {
+    return undefined;
+  }
+  return normalized;
+}
+
+function planDshPluginArtifacts(
+  pluginName: string,
+  pluginDirectory: string,
+  prefix: string,
+  config: PluginYaml,
+): DshPluginPlanParts {
+  const packagePath = `${prefix}/package.json`;
+  const providerPath = `${prefix}/lib/skill-provider.js`;
+  const mutations: AtomicArtifactMutation[] = [];
+  const artifacts: PlannedArtifact[] = [];
+  const absentArtifacts: PlannedAbsentArtifact[] = [];
+  const bundle = buildDshBundleArtifacts(config, pluginDirectory);
+
+  if (bundle !== null) {
+    const packageBytes = jsonBytes(bundle.packageJson);
+    const patchPath = `${prefix}/${bundle.patchRelativePath}`;
+    mutations.push(write(packagePath, packageBytes));
+    mutations.push(write(patchPath, textBytes(bundle.patch)));
+    if (bundle.obsoletePatchRelativePath !== undefined) {
+      const obsoletePath = `${prefix}/${bundle.obsoletePatchRelativePath}`;
+      mutations.push(remove(obsoletePath));
+      absentArtifacts.push(
+        pluginArtifactIdentity(
+          pluginName,
+          obsoletePath,
+          "dsh",
+          "dsh-bundle-patch",
+        ),
+      );
+    }
+    artifacts.push(
+      pluginArtifact(
+        pluginName,
+        packagePath,
+        packageBytes,
+        "dsh",
+        "dsh-bundle-manifest",
+      ),
+      pluginArtifact(
+        pluginName,
+        patchPath,
+        textBytes(bundle.patch),
+        "dsh",
+        "dsh-bundle-patch",
+      ),
+    );
+
+    if (bundle.skillProvider !== undefined) {
+      const providerBytes = textBytes(bundle.skillProvider.source);
+      const providerRelativePath = `${prefix}/${bundle.skillProvider.relativePath}`;
+      mutations.push(write(providerRelativePath, providerBytes));
+      artifacts.push(
+        pluginArtifact(
+          pluginName,
+          providerRelativePath,
+          providerBytes,
+          "dsh",
+          "dsh-skill-provider",
+        ),
+      );
+      const manifestBytes = textBytes(bundle.skillProvider.manifest);
+      const manifestRelativePath = `${prefix}/${bundle.skillProvider.manifestRelativePath}`;
+      mutations.push(write(manifestRelativePath, manifestBytes));
+      artifacts.push(
+        pluginArtifact(
+          pluginName,
+          manifestRelativePath,
+          manifestBytes,
+          "dsh",
+          "dsh-skill-manifest",
+        ),
+      );
+    } else {
+      for (const leftover of [
+        providerPath,
+        `${prefix}/lib/skill-manifest.json`,
+      ]) {
+        mutations.push(remove(leftover));
+        absentArtifacts.push(
+          pluginArtifactIdentity(
+            pluginName,
+            leftover,
+            "dsh",
+            leftover.endsWith('manifest.json')
+              ? "dsh-skill-manifest"
+              : "dsh-skill-provider",
+          ),
+        );
+      }
+    }
+    return {
+      expectations: bundle.sourceFiles.map((source) => ({
+        relativePath: `${prefix}/${source.relativePath}`,
+        revision: documentRevision(source.bytes),
+      })),
+      mutations,
+      artifacts,
+      absentArtifacts,
+      warnings: [...bundle.warnings],
+    };
+  }
+
+  const existing = readGeneratedDshPackageJson(pluginDirectory);
+  if (isGeneratedDshPackageJson(existing)) {
+    mutations.push(remove(packagePath));
+    absentArtifacts.push(
+      pluginArtifactIdentity(
+        pluginName,
+        packagePath,
+        "dsh",
+        "dsh-bundle-manifest",
+      ),
+    );
+    const record = existing as Record<string, unknown>;
+    const dsh = record.dsh;
+    const patch =
+      typeof dsh === "object" && dsh !== null && !Array.isArray(dsh)
+        ? safeGeneratedPatchPath(
+            (dsh as Record<string, unknown>).bundle !== undefined &&
+              typeof (dsh as Record<string, unknown>).bundle === "object" &&
+              (dsh as Record<string, unknown>).bundle !== null
+              ? (
+                  (dsh as Record<string, unknown>).bundle as Record<
+                    string,
+                    unknown
+                  >
+                ).patch
+              : undefined,
+          )
+        : undefined;
+    if (patch !== undefined && isSafeDshPatchPath(patch, config)) {
+      const patchPath = `${prefix}/${patch}`;
+      mutations.push(remove(patchPath));
+      absentArtifacts.push(
+        pluginArtifactIdentity(
+          pluginName,
+          patchPath,
+          "dsh",
+          "dsh-bundle-patch",
+        ),
+      );
+    }
+    for (const leftover of [
+      providerPath,
+      `${prefix}/lib/skill-manifest.json`,
+    ]) {
+      mutations.push(remove(leftover));
+      absentArtifacts.push(
+        pluginArtifactIdentity(
+          pluginName,
+          leftover,
+          "dsh",
+          leftover.endsWith('manifest.json')
+            ? "dsh-skill-manifest"
+            : "dsh-skill-provider",
+        ),
+      );
+    }
+  }
+  return { expectations: [], mutations, artifacts, absentArtifacts, warnings: [] };
 }
 
 export function planPluginBuild(
@@ -297,6 +507,14 @@ export function planPluginBuild(
       "plugin-manifest",
     ),
   ];
+  const dshPlan = planDshPluginArtifacts(
+    pluginName,
+    pluginDirectory,
+    prefix,
+    config,
+  );
+  mutations.push(...dshPlan.mutations);
+  artifacts.push(...dshPlan.artifacts);
   const absentArtifacts: PlannedAbsentArtifact[] = [
     ...(agentPluginMcp === null
       ? [
@@ -339,12 +557,14 @@ export function planPluginBuild(
         ]
       : []),
   ];
+  absentArtifacts.push(...dshPlan.absentArtifacts);
   return {
     kind: "plugin-build",
     workspaceDirectory: context.rootDir,
     pluginName,
     expectations: [
       expectation(context.rootDir, `${prefix}/plugin.yaml`),
+      ...dshPlan.expectations,
       ...mutations.map((item) =>
         expectation(context.rootDir, item.relativePath),
       ),
@@ -352,6 +572,7 @@ export function planPluginBuild(
     mutations,
     artifacts,
     absentArtifacts,
+    warnings: dshPlan.warnings,
   };
 }
 
@@ -378,6 +599,40 @@ export function planMarketplaceIndex(
     config,
   }));
   const marketplace = loadMarketplaceMetadata(context);
+  const dshExpectations: AtomicArtifactExpectation[] = [];
+  for (const { directoryName, config } of plugins) {
+    if (config.platform?.dsh?.release === undefined) continue;
+    if (!isGeneratedDshPackageJson(readGeneratedDshPackageJson(join(context.pluginsDir, directoryName)))) {
+      throw new Error(
+        `插件 ${config.name} 缺少生成的 DSH package.json；请先运行 build。`,
+      );
+    }
+    const plan = planDshPluginArtifacts(
+      directoryName,
+      join(context.pluginsDir, directoryName),
+      `plugins/${directoryName}`,
+      config,
+    );
+    const expected: AtomicArtifactExpectation[] = [
+      ...plan.expectations,
+      ...plan.artifacts.map((artifact) => ({
+        relativePath: artifact.relativePath,
+        revision: documentRevision(artifact.bytes),
+      })),
+      ...plan.absentArtifacts.map((artifact) => ({
+        relativePath: artifact.relativePath,
+        revision: 'missing' as const,
+      })),
+    ];
+    for (const input of expected) {
+      if (revision(context.rootDir, input.relativePath) !== input.revision) {
+        throw new Error(
+          `插件 ${config.name} 的 DSH bundle 缺失或与当前声明不一致: ${input.relativePath}；请先运行 build。`,
+        );
+      }
+    }
+    dshExpectations.push(...expected);
+  }
   if (plugins.length === 0) {
     return {
       kind: "marketplace-index",
@@ -388,8 +643,14 @@ export function planMarketplaceIndex(
       ],
       mutations: [],
       artifacts: [],
+      absentArtifacts: [],
+      warnings: [],
+      dshPluginCount: 0,
     };
   }
+  const dshIndex = buildDshMarketIndex(marketplace, plugins);
+  const dshIndexBytes =
+    dshIndex.index === null ? null : jsonBytes(dshIndex.index);
   const claudePath = ".claude-plugin/marketplace.json";
   const codexPath = ".agents/plugins/marketplace.json";
   const githubCopilotPath = ".github/plugin/marketplace.json";
@@ -460,10 +721,31 @@ export function planMarketplaceIndex(
       relativePath: catalogPath,
       bytes: catalog,
     },
+    ...(dshIndexBytes === null
+      ? []
+      : [
+          {
+            source,
+            platform: "dsh" as const,
+            type: "dsh-market-index" as const,
+            relativePath: DSH_MARKET_FILENAME,
+            bytes: dshIndexBytes,
+          },
+        ]),
   ];
   const mutations = artifacts.map((artifact) =>
     write(artifact.relativePath, artifact.bytes),
   );
+  const absentArtifacts: PlannedAbsentArtifact[] = [];
+  if (dshIndexBytes === null) {
+    mutations.push(remove(DSH_MARKET_FILENAME));
+    absentArtifacts.push({
+      source,
+      platform: "dsh",
+      type: "dsh-market-index",
+      relativePath: DSH_MARKET_FILENAME,
+    });
+  }
   return {
     kind: "marketplace-index",
     workspaceDirectory: context.rootDir,
@@ -476,12 +758,16 @@ export function planMarketplaceIndex(
           `plugins/${plugin.directoryName}/plugin.yaml`,
         ),
       ),
+      ...dshExpectations,
       ...mutations.map((item) =>
         expectation(context.rootDir, item.relativePath),
       ),
     ],
     mutations,
     artifacts,
+    absentArtifacts,
+    warnings: [...dshIndex.warnings],
+    dshPluginCount: dshIndex.pluginNames.length,
   };
 }
 

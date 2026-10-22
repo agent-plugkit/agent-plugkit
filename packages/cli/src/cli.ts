@@ -9,7 +9,7 @@
  *   agent-plugkit add <type>       向已有插件追加组件
  *   agent-plugkit import-skill <source> [name]  导入已有 skill 目录，生成新插件
  *   agent-plugkit validate [name]  验证插件格式
- *   agent-plugkit build [name]     生成 portable 与平台原生 manifest
+ *   agent-plugkit build [name]     生成 portable、平台原生与 DSH 产物
  *   agent-plugkit index            生成 marketplace 索引
  *   agent-plugkit release-local    组装本地发布包
  *   agent-plugkit install-repo     注册已就绪的 marketplace 到客户端
@@ -141,7 +141,7 @@ program
 
 program
   .command('build [name]')
-  .description('从 plugin.yaml 生成 portable 与平台原生 manifest')
+  .description('从 plugin.yaml 生成 portable、平台原生与 DSH 产物')
   .option('-a, --all', '构建所有插件')
   .action((name: string | undefined, options: { all: boolean }) =>
     runBuild(name, { ...options, root: rootOption() }),
@@ -159,24 +159,34 @@ program
 
 program
   .command('install-repo <source>')
-  .description('把已就绪的 marketplace 注册到所选 agent，可用 --plugin 同时安装插件')
+  .description('把已就绪的 marketplace 交付到所选 agent，可用 --plugin 同时安装插件')
   .option(
     '--agent <agent>',
-    '目标 agent，可重复: claude, codex, grok, copilot, vscode, cursor',
+    '目标 agent，可重复: claude, codex, grok, copilot, vscode, cursor, dsh',
     (value: string, previous: string[]) => [...previous, value],
     [],
   )
-  .option('--all', '选择全部六个 agent（Cursor 仍需手工处理）')
+  .option('--all', '选择全部七个 agent（Cursor/无 --plugin 的 DSH 仍需手工处理）')
+  .option('--dsh-profile <name>', 'DSH profile 名称', 'web')
+  .option('--dsh-commit <sha>', 'DSH Git 来源的 40 位 commit')
+  .option('--dsh-path <dir>', 'DSH Git 来源中单个插件的包目录；默认 plugins/<plugin>')
   .option(
     '--plugin <name>',
-    '注册后通过 agent 自身 CLI 安装插件，可重复（当前支持 claude、codex）',
+    '目标处理后通过 agent 自身 CLI 安装插件，可重复（claude、codex、dsh）',
     (value: string, previous: string[]) => [...previous, value],
     [],
   )
   .action(
     async (
       source: string,
-      options: { agent: string[]; all: boolean; plugin: string[] },
+      options: {
+        agent: string[];
+        all: boolean;
+        plugin: string[];
+        dshProfile?: string;
+        dshCommit?: string;
+        dshPath?: string;
+      },
     ) => {
       const result = await runInstallRepo(source, options);
       process.exitCode = result.exitCode;

@@ -42,6 +42,16 @@ export function runIndexGen(options: { root?: string } = {}): void {
   console.log(chalk.green('  ✓ .grok-plugin/marketplace.json (Grok Build)'));
   console.log(chalk.green('  ✓ marketplace.json (GitHub Copilot 优先路径兼容镜像)'));
   console.log(chalk.green('  ✓ plugins/CATALOG.md'));
+  if (plan.dshPluginCount > 0) {
+    console.log(
+      chalk.green(
+        `  ✓ dsh-market.json (DSH, ${plan.dshPluginCount} 个插件)`,
+      ),
+    );
+  }
+  for (const warning of plan.warnings) {
+    console.log(chalk.yellow(`  ⚠ ${warning}`));
+  }
 
   console.log(chalk.green(`\n✓ 索引生成完成 (${plan.pluginCount} 个插件)`));
 }

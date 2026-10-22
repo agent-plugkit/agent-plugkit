@@ -75,10 +75,55 @@ export interface CodexInterface {
   defaultPrompt?: string[];
 }
 
+export interface DshLocalizedText {
+  en: string;
+  [language: string]: string | undefined;
+}
+
+export interface DshNpmSource {
+  type: 'npm';
+  registry?: string;
+}
+
+export interface DshGitSource {
+  type: 'git';
+  url: string;
+  commit: string;
+  path?: string;
+}
+
+export type DshSource = DshNpmSource | DshGitSource;
+
+export interface DshRelease {
+  source: DshSource;
+  publishTimestamp: number;
+}
+
+export interface DshPlatform {
+  package?: string;
+  title?: DshLocalizedText;
+  description?: DshLocalizedText;
+  icon?: string;
+  category?: string;
+  labels?: string[];
+  keywords?: string[];
+  engines: {
+    dsh: string;
+  };
+  release?: DshRelease;
+  repository?: {
+    directory?: string;
+  };
+  bundle?: {
+    patch?: string;
+  };
+}
+
 export interface PlatformOverrides {
   codex?: {
     interface?: CodexInterface;
   };
+  dsh?: DshPlatform;
 }
 
 export interface PluginComponents {
@@ -333,6 +378,129 @@ export const pluginYamlSchema: JSONSchemaType<PluginYaml> = {
             },
           },
         },
+        dsh: {
+          type: 'object',
+          nullable: true,
+          required: ['engines'],
+          additionalProperties: false,
+          properties: {
+            package: {
+              type: 'string',
+              minLength: 1,
+              maxLength: 214,
+              pattern:
+                '^(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*$',
+            },
+            title: {
+              type: 'object',
+              required: ['en'],
+              additionalProperties: {
+                type: 'string',
+                minLength: 1,
+                pattern: '\\S',
+              },
+              properties: {
+                en: { type: 'string', minLength: 1, pattern: '\\S' },
+              },
+            },
+            description: {
+              type: 'object',
+              required: ['en'],
+              additionalProperties: {
+                type: 'string',
+                minLength: 1,
+                pattern: '\\S',
+              },
+              properties: {
+                en: { type: 'string', minLength: 1, pattern: '\\S' },
+              },
+            },
+            icon: { type: 'string', minLength: 1 },
+            category: { type: 'string', minLength: 1 },
+            labels: {
+              type: 'array',
+              minItems: 1,
+              uniqueItems: true,
+              items: { type: 'string', minLength: 1, pattern: '\\S' },
+            },
+            keywords: {
+              type: 'array',
+              items: { type: 'string', minLength: 1, pattern: '\\S' },
+            },
+            engines: {
+              type: 'object',
+              required: ['dsh'],
+              additionalProperties: false,
+              properties: {
+                dsh: { type: 'string', minLength: 1, pattern: '\\S' },
+              },
+            },
+            release: {
+              type: 'object',
+              required: ['source', 'publishTimestamp'],
+              additionalProperties: false,
+              properties: {
+                source: {
+                  oneOf: [
+                    {
+                      type: 'object',
+                      required: ['type'],
+                      additionalProperties: false,
+                      properties: {
+                        type: { type: 'string', enum: ['npm'] },
+                        registry: {
+                          type: 'string',
+                          pattern: '^https?://',
+                        },
+                      },
+                    },
+                    {
+                      type: 'object',
+                      required: ['type', 'url', 'commit'],
+                      additionalProperties: false,
+                      properties: {
+                        type: { type: 'string', enum: ['git'] },
+                        url: { type: 'string', pattern: '^https://' },
+                        commit: {
+                          type: 'string',
+                          pattern: '^[0-9a-f]{40}$',
+                        },
+                        path: {
+                          type: 'string',
+                          pattern:
+                            '^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$',
+                        },
+                      },
+                    },
+                  ],
+                } as any,
+                publishTimestamp: {
+                  type: 'integer',
+                  minimum: 0,
+                  maximum: 99999999999,
+                },
+              },
+            },
+            repository: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                directory: {
+                  type: 'string',
+                  pattern:
+                    '^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$',
+                },
+              },
+            },
+            bundle: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                patch: { type: 'string', minLength: 1 },
+              },
+            },
+          },
+        } as any,
       },
     },
   },

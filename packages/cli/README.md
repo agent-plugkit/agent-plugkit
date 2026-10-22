@@ -2,7 +2,7 @@
 
 `agent-plugkit` is a CLI-first toolkit for building and maintaining AI agent plugin marketplaces.
 
-It lets you keep plugin metadata in one declarative `plugin.yaml`, then generate an [Agent Plugins 1.0](https://agent-plugins.org/specification) portable package, Claude Code and Codex native artifacts, and client marketplace indexes from that source.
+It lets you keep plugin metadata in one declarative `plugin.yaml`, then generate an [Agent Plugins 1.0](https://agent-plugins.org/specification) portable package, Claude Code and Codex native artifacts, DSH bundles and market indexes, and client marketplace indexes from that source.
 
 ## Why
 
@@ -59,12 +59,16 @@ npx agent-plugkit --root /path/to/marketplace validate --all
 │       ├── plugin.yaml
 │       ├── plugin.json
 │       ├── mcp.json              # only when MCP servers are declared
+│       ├── package.json          # only when platform.dsh is declared
+│       ├── cordis.patch.yml      # only when platform.dsh is declared
+│       ├── lib/                  # only for DSH skills
 │       └── skills/
 ├── .github/plugin/marketplace.json
 ├── .cursor-plugin/marketplace.json
 ├── .claude-plugin/marketplace.json
 ├── .agents/plugins/marketplace.json
 ├── .grok-plugin/marketplace.json
+├── dsh-market.json               # only when a plugin has platform.dsh.release
 └── marketplace.json
 ```
 
@@ -92,6 +96,19 @@ platform:
       capabilities: ["Interactive", "Write"]
       defaultPrompt:
         - "Help me use My Plugin."
+  dsh:
+    package: "@team/my-plugin"   # optional; defaults to name
+    title:
+      en: My Plugin
+    description:
+      en: Describe the plugin for DSH.
+    engines:
+      dsh: ">=0.2.1-rc.2 <0.3.0"
+    release:                     # optional; required for dsh-market.json
+      source:
+        type: npm
+        # registry: https://registry.example.com/
+      publishTimestamp: 1760000000
 ```
 
 The canonical `name` is also the portable package identifier: use 2–64 lowercase letters,
@@ -113,6 +130,8 @@ Supported components:
 - `lsp`: Claude Code LSP configuration. Pair it with a skill when Codex strategy guidance is needed.
 
 Optional portable metadata can be declared as `homepage`, `repository`, and `license` alongside the existing author and tag fields. Transport path, URL, and header safety is validated before delivery; invalid servers are never silently dropped or converted to another transport. MCP `env` and `headers` are visible package data, not portable secret or OAuth mechanisms—do not place credentials in them.
+
+`platform.dsh` is an opt-in distribution adapter, not part of the Agent Plugins portable contract. It maps DSH's bundle + market index format; DSH does not read `plugin.json`. Skills and MCP are mapped; hooks and LSP have no DSH 0.2.1-rc.2 equivalent and are reported as build warnings after a supported bundle is still generated. `sse` MCP and bundle-relative `cwd`/command are rejected because a static DSH patch cannot resolve them safely.
 
 ## Agent Plugins and Client Marketplaces
 
@@ -140,25 +159,31 @@ npx agent-plugkit install-repo agent-plugkit/plugkit-marketplace --agent claude 
 npx agent-plugkit install-repo agent-plugkit/plugkit-marketplace --agent codex --plugin musekit
 ```
 
-After a target's registration completes, `--plugin` reads `plugin marketplace list --json` from
-that client to find the marketplace name registered for the same source (matched by path/URL/repo,
-not by name), then runs the client's own install command:
+After a target completes, `--plugin` runs that client's install command. Claude/Codex read
+`plugin marketplace list --json` to find the marketplace name registered for the same source
+(matched by path/URL/repo, not by name); DSH skips that lookup and installs directly into its
+profile:
 
 | Target | Install command |
 | --- | --- |
 | `claude` | `claude plugin install <plugin>@<marketplace>` |
 | `codex` | `codex plugin add <plugin>@<marketplace>` |
+| `dsh` | `dsh plugin --profile <dsh-profile> add <bundle>` |
 
-Pass only the plugin name (for example `musekit`); `@marketplace` is resolved automatically. If a
-client CLI is missing, both its registration and its plugin installs are reported as `[缺少 CLI]`
-with an install hint. Targets without a documented plugin install command (Grok Build, GitHub
-Copilot, VS Code, Cursor) still register the marketplace, and each requested plugin is reported as
-`[需手动]`. Both clients' install commands are idempotent, so re-running the same command is safe.
+Pass only the plugin name (for example `musekit`); `@marketplace` is resolved automatically for
+Claude/Codex. DSH uses `--dsh-profile` (default `web`); Git sources also accept `--dsh-commit <sha>`
+and `--dsh-path <dir>` (default `plugins/<plugin>`). If a client CLI is missing, both its
+registration and its plugin installs are reported as `[缺少 CLI]` with an install hint. Targets
+without a documented plugin install command (Grok Build, GitHub Copilot, VS Code, Cursor) still
+register the marketplace, and each requested plugin is reported as `[需手动]`. The supported install
+commands are idempotent, so re-running the same command is safe.
 
 Without `--agent` or `--all`, an interactive terminal shows a numbered multi-select and defaults to
 the targets that can currently be handled automatically. Non-interactive callers must pass an
-explicit selection. Target IDs are `claude`, `codex`, `grok`, `copilot`, `vscode`, and `cursor`;
-repeated `--agent` values are deduplicated and `--all` includes Cursor.
+explicit selection. Target IDs are `claude`, `codex`, `grok`, `copilot`, `vscode`, `cursor`, and
+`dsh`; repeated `--agent` values are deduplicated and `--all` includes Cursor and DSH. The DSH target
+has no marketplace-registration primitive: with `--plugin` it installs those bundles into a DSH
+profile, and without `--plugin` it reports `[需手动]` with the Discover/index instructions.
 
 Client behavior is deliberately adapter-specific:
 
@@ -186,8 +211,9 @@ Client behavior is deliberately adapter-specific:
 Accepted sources are an existing local directory, `owner/repo`, an HTTPS Git URL, or an SSH Git
 URL. Missing path-like inputs, ambiguous bare values, option-like values, non-HTTPS Web URLs, and
 sources containing C0/C1/DEL control characters (including percent-decoded URL controls), dot-only
-Git shorthand segments, or embedded URL credentials are rejected before any client action. A local directory must already contain the selected client's generated index;
-`install-repo` never builds or repairs it.
+Git shorthand segments, or embedded URL credentials are rejected before any client action. A local
+directory must already contain the selected client's generated index or, for DSH, its generated
+bundle files; `install-repo` never builds or repairs them.
 
 Each target is processed in a fixed order and a failure does not stop later targets unless a user or
 child-process interrupt occurs. The final text summary uses explicit labels such as `[完成]`,
@@ -226,10 +252,54 @@ The generated indexes still support direct client flows when needed:
   ```
 
 `install-repo` performs only current-user Marketplace registration or VS Code configuration and,
-when `--plugin` is given, plugin installation through the Claude Code or Codex CLI. It does not
+when `--plugin` is given, plugin installation through the Claude Code, Codex, or DSH CLI. It does not
 push or publish a Git repository, build or modify the source, install a missing client CLI, import
 into Cursor automatically, or install plugins without an explicit `--plugin`. `release-local` only
 creates a checked local directory and tar archive.
+
+## DSH Bundles and Market Index
+
+DSH's installable unit is a **bundle** (`package.json` with `dsh.bundle.patch` plus a
+`cordis.patch.yml`), and its marketplace is a separate format-1 JSON index. Declaring
+`platform.dsh` makes `build` generate those artifacts from the same `plugin.yaml`:
+
+```bash
+npx agent-plugkit build --all
+npx agent-plugkit index
+```
+
+For a plugin with `platform.dsh` and skills/MCP:
+
+- `plugins/<name>/package.json` declares `dsh.bundle.patch`, `engines.dsh`, and the npm-facing package fields.
+- `plugins/<name>/cordis.patch.yml` inserts one `@deepseek-ai/dsh-mcp-client` row per MCP server and, when skills exist, one provider row.
+- `plugins/<name>/lib/skill-provider.js` and `lib/skill-manifest.json` expose `skills/<name>/SKILL.md` through `ctx.skills.registerProvider`; the provider has no npm dependencies and reads the skill body at call time.
+- `dsh-market.json` is generated only for plugins with `platform.dsh.release`; npm and Git sources are both supported. A Git source is pinned by commit and optional package path, exactly as DSH's format requires.
+
+Skill candidates use DSH's bundled precedence (`rank: 600`). Changes to skill frontmatter
+require a rebuild; source revisions are checked before committing the generated metadata.
+`index` requires the complete bundle to match the current declaration and skill metadata.
+Changing `bundle.patch` cannot overwrite an existing file unless it is the previously generated
+patch, and it cannot target source files or other platform artifacts. Moving the patch or
+removing DSH support cleans up the previous path recorded in the generated `package.json`,
+including custom paths such as `config/dsh.yml`. Local installation authorizes the package,
+patch, skill provider and skill manifest paths, rejecting symlinks in files or parent directories. Streamable HTTP MCP endpoints retain their query parameters.
+
+Install bundles into a DSH profile through the unified `install-repo` entry point:
+
+```bash
+npx agent-plugkit install-repo /path/to/marketplace --agent dsh --plugin my-plugin --dsh-profile web
+npx agent-plugkit install-repo owner/repo --agent dsh --plugin my-plugin --dsh-profile web
+npx agent-plugkit install-repo https://github.com/owner/repo --agent dsh --plugin my-plugin \
+  --dsh-profile web --dsh-commit <sha> --dsh-path packages/my-plugin
+```
+
+DSH's target has no marketplace-registration step: `--plugin` is required, and the command runs
+DSH's documented `dsh plugin --profile <profile> add <bundle>`. Without `--plugin`, the DSH target
+reports `[需手动]` and tells the user to add the repository's `dsh-market.json` in DSH Web's
+**Custom plugin markets** (the experimental plugin market bundle must be enabled). Git sources
+cannot be enumerated without cloning, so they require explicit `--plugin`; without `--dsh-commit`
+the command resolves `HEAD` with `git ls-remote` and installs a commit-pinned
+`git+<repo>.git#<sha>&path:/plugins/<plugin>` spec.
 
 ## Importing an Existing Skill
 
@@ -256,6 +326,9 @@ npx agent-plugkit import-skill ~/.claude/skills/dataviz custom-name --descriptio
 - `plugins/**/.mcp.json`
 - `plugins/**/.lsp.json`
 - `plugins/**/hooks/hooks.json`
+- `plugins/**/package.json` (when `platform.dsh` is declared)
+- `plugins/**/cordis.patch.yml` (when `platform.dsh` is declared)
+- `plugins/**/lib/skill-provider.js` and `lib/skill-manifest.json` (when DSH skills are declared)
 
 `agent-plugkit index` writes marketplace-level artifacts:
 
@@ -266,6 +339,7 @@ npx agent-plugkit import-skill ~/.claude/skills/dataviz custom-name --descriptio
 - `.grok-plugin/marketplace.json`
 - `marketplace.json`
 - `plugins/CATALOG.md`
+- `dsh-market.json` (when at least one plugin has `platform.dsh.release`)
 
 Generated files should be regenerated, not edited by hand.
 

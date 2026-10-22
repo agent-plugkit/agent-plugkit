@@ -4,7 +4,7 @@
 
 ## 产品与边界
 
-本项目帮助：AI agent plugin marketplace 的维护者，以 `plugin.yaml` 单一事实来源生成 Agent Plugins 1.0 可移植包、Claude Code / Codex 原生 manifest、Copilot/VS Code / Cursor / Grok Build 等客户端 marketplace index 和本地发布包，为已就绪来源执行多客户端 Marketplace 注册，并提供脚手架与验证闭环。
+本项目帮助：AI agent plugin marketplace 的维护者，以 `plugin.yaml` 单一事实来源生成 Agent Plugins 1.0 可移植包、Claude Code / Codex 原生 manifest、DSH bundle / format-1 market index、Copilot/VS Code / Cursor / Grok Build 等客户端 marketplace index 和本地发布包，为已就绪来源执行多客户端 Marketplace 注册或 DSH profile 安装，并提供脚手架与验证闭环。
 
 非目标：不做规则同步器（Ruler/LNAI 方向）、不做内容型插件市场、第一阶段不公开 Node library API。长期路线见 `docs/product/idea-brief.md`。
 
@@ -15,7 +15,7 @@
 - CLI 入口层：`packages/cli/src/cli.ts`——commander 与 `process.exit` 只允许出现在这一层。
 - 命令编排：`packages/cli/src/commands/`，每个命令一个 `run*` 函数，通过 `CommandError`（`packages/cli/src/core/errors.ts`）抛领域错误。
 - 数据模型权威：`packages/cli/src/schema/plugin-yaml.ts`（TypeScript 类型 + Ajv schema 同源维护）。
-- 平台适配：`packages/cli/src/adapters/`；新增平台必须走新 adapter，不修改调用方对现有平台的理解。
+- 平台适配：`packages/cli/src/adapters/`；新增平台必须走新 adapter，不修改调用方对现有平台的理解。DSH 的 bundle / market index 由 `adapters/dsh.ts` 拥有；hooks/LSP 没有 DSH 等价物，不允许静默丢弃。
 - 仓库上下文：`packages/cli/src/utils/helpers.ts`（定位 marketplace.yaml、加载配置、枚举插件）。
 - `packages/cli/resources/plugkit/` 是 `init-repo` 内置 plugkit 内容的 CLI 权威源；`packages/cli/src/generated/` 由构建脚本生成，不入库、不手改。
 - 官方插件市场独立维护在 `agent-plugkit/plugkit-marketplace`；本仓库不得重新引入其内容副本或跨仓库构建依赖。
@@ -64,7 +64,7 @@
 
 - 不要手动修改 `packages/cli/src/generated/`；它由 CLI 资源构建生成。
 - 不要在 `packages/cli/src/cli.ts` 之外调用 `process.exit` 或引入 commander。
-- 不要新增生产依赖而不说明原因（当前为 commander、yaml、js-yaml、ajv、chalk、jsonc-parser；`yaml` 的 Document API 用于仓库 YAML 的注释、顺序和锚点保真，`jsonc-parser` 用于 VS Code 用户设置的 JSONC 保真编辑）。
+- 不要新增生产依赖而不说明原因（当前为 commander、yaml、js-yaml、ajv、chalk、jsonc-parser、semver；`yaml` 的 Document API 用于仓库 YAML 的注释、顺序和锚点保真，`jsonc-parser` 用于 VS Code 用户设置的 JSONC 保真编辑，`semver` 用于 DSH 精确版本、`engines.dsh` 与 market index 版本校验）。
 - 不要在未评估兼容性的情况下改动 `plugin.yaml` schema 的既有字段语义。
 - 不要为未来 library 或第三平台预先制造浅抽象层（ADR-0001）。
 - 不要把关键决策只留在聊天里；长期决策写入 ADR 或对应权威文档，临时过程留在任务系统。

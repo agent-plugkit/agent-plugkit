@@ -24,6 +24,9 @@ export interface InstallRepoOptions {
   readonly agent?: readonly string[];
   readonly all?: boolean;
   readonly plugin?: readonly string[];
+  readonly dshProfile?: string;
+  readonly dshCommit?: string;
+  readonly dshPath?: string;
 }
 
 export interface InstallRepoCommandDependencies {
@@ -243,6 +246,10 @@ export async function runInstallRepo(
   const runtime: MarketplaceRegistrationRuntime = {
     ...dependencies.runtime,
     signal: interruptController.signal,
+    plugins,
+    ...(options.dshProfile === undefined ? {} : { dshProfile: options.dshProfile }),
+    ...(options.dshCommit === undefined ? {} : { dshCommit: options.dshCommit }),
+    ...(options.dshPath === undefined ? {} : { dshPath: options.dshPath }),
   };
   process.on('SIGINT', onSigint);
   try {

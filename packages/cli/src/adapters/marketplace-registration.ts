@@ -14,6 +14,10 @@ import {
   type ProcessRunner,
 } from '../infrastructure/process-runner.js';
 import {
+  inspectDshInstall,
+  installDshPlugins,
+} from './dsh-install.js';
+import {
   inspectVscodeUserSettings,
   updateVscodeMarketplaceSettings,
   type VscodeSettingsInspection,
@@ -24,6 +28,11 @@ import {
 export interface MarketplaceRegistrationRuntime {
   readonly processRunner?: ProcessRunner;
   readonly signal?: AbortSignal;
+  /** Normalized `--plugin` names; DSH needs them to decide whether it can install. */
+  readonly plugins?: readonly string[];
+  readonly dshProfile?: string;
+  readonly dshCommit?: string;
+  readonly dshPath?: string;
   readonly inspectVscode?: (
     runner: ProcessRunner,
     signal?: AbortSignal,
@@ -823,6 +832,54 @@ const cursorAdapter: MarketplaceRegistrationAdapter = {
   },
 };
 
+const dshAdapter: MarketplaceRegistrationAdapter = {
+  id: 'dsh',
+  label: 'DSH',
+  async inspect(source, runtime): Promise<TargetInspection> {
+    const inspection = await inspectDshInstall(source, {
+      plugins: runtime?.plugins ?? [],
+      profile: runtime?.dshProfile ?? 'web',
+      ...(runtime?.dshCommit === undefined ? {} : { commit: runtime.dshCommit }),
+      ...(runtime?.dshPath === undefined ? {} : { path: runtime.dshPath }),
+      runner: runnerFor(runtime),
+      ...(runtime?.signal === undefined ? {} : { signal: runtime.signal }),
+    });
+    return {
+      id: 'dsh',
+      label: 'DSH',
+      ...inspection,
+    };
+  },
+  async execute(_source, inspection, runtime): Promise<TargetRegistrationResult> {
+    if (inspection.status !== 'ready') {
+      return resultFromInspection(inspection);
+    }
+    const profile = runtime?.dshProfile ?? 'web';
+    return {
+      id: 'dsh',
+      label: 'DSH',
+      status: 'completed',
+      message: `DSH 没有市场注册 CLI；--plugin 指定的 bundle 将安装到 profile "${profile}"。`,
+    };
+  },
+  async installPlugins(
+    source,
+    plugins,
+    runtime,
+    onInvocation,
+  ): Promise<PluginInstallResult[]> {
+    return installDshPlugins(source, {
+      plugins,
+      profile: runtime?.dshProfile ?? 'web',
+      ...(runtime?.dshCommit === undefined ? {} : { commit: runtime.dshCommit }),
+      ...(runtime?.dshPath === undefined ? {} : { path: runtime.dshPath }),
+      runner: runnerFor(runtime),
+      ...(runtime?.signal === undefined ? {} : { signal: runtime.signal }),
+      ...(onInvocation === undefined ? {} : { onInvocation }),
+    });
+  },
+};
+
 export const MARKETPLACE_REGISTRATION_ADAPTERS: readonly MarketplaceRegistrationAdapter[] = [
   claudeAdapter,
   codexAdapter,
@@ -830,6 +887,7 @@ export const MARKETPLACE_REGISTRATION_ADAPTERS: readonly MarketplaceRegistration
   copilotAdapter,
   vscodeAdapter,
   cursorAdapter,
+  dshAdapter,
 ];
 
 export function getMarketplaceRegistrationAdapter(

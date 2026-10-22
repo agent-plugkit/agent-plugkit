@@ -12,14 +12,22 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
 import yaml from 'js-yaml';
+import {
+  commitMarketplaceIndexPlan,
+  commitPluginBuildPlan,
+  planMarketplaceIndex,
+  planPluginBuild,
+} from '../src/application/artifact-generation.js';
+import type { PluginYaml } from '../src/schema/plugin-yaml.js';
 
 interface CliResult {
   status: number | null;
@@ -56,6 +64,18 @@ function runTsx(args: string[]): CliResult {
 
 function runCli(root: string, args: string[]): CliResult {
   return runTsx([cliPath, '--root', root, ...args]);
+}
+
+function runTsxWithEnv(args: string[], env: NodeJS.ProcessEnv): CliResult {
+  const result = spawnSync(process.execPath, [tsxBin, ...args], {
+    cwd: cliRoot,
+    encoding: 'utf-8',
+    env: { ...process.env, ...env },
+  });
+  return {
+    status: result.status,
+    output: `${result.stdout || ''}${result.stderr || ''}`,
+  };
 }
 
 function assertOk(result: CliResult, label: string): void {
@@ -716,6 +736,688 @@ function testImportSkill(): void {
   assert.match(cjkResult.output, /无法从源推导插件名/);
 }
 
+function writeDshPlugin(
+  root: string,
+  name = 'dsh-demo',
+  mcpTransport: 'stdio' | 'sse' = 'stdio',
+  source: 'npm' | 'git' = 'npm',
+): string {
+  const pluginDir = join(root, 'plugins', name);
+  mkdirSync(join(pluginDir, 'skills', 'demo'), { recursive: true });
+  writeFileSync(
+    join(pluginDir, 'skills', 'demo', 'SKILL.md'),
+    '---\nname: demo\ndescription: "A demo skill for DSH."\n---\n\n# Demo\n',
+  );
+  const mcpBlock =
+    mcpTransport === 'stdio'
+      ? '    - name: dsh-server\n      type: stdio\n      command: node\n      args: ["-e", "process.exit(0)"]\n'
+      : '    - name: dsh-server\n      type: sse\n      url: https://mcp.example.com/events\n';
+  const releaseBlock =
+    source === 'npm'
+      ? '      source:\n        type: npm\n'
+      : `      source:\n        type: git\n        url: https://github.com/example/plugins\n        commit: 0123456789abcdef0123456789abcdef01234567\n        path: plugins/${name}\n`;
+  writeFileSync(
+    join(pluginDir, 'plugin.yaml'),
+    `name: ${name}
+version: "0.1.0"
+description: "DSH demo plugin"
+author:
+  name: "Fixture Team"
+category: tooling
+tags:
+  - demo
+components:
+  skills:
+    - name: demo
+      path: skills/demo
+      description: "Demo skill"
+  mcp:
+${mcpBlock}platform:
+  dsh:
+    package: "@fixture/${name}"
+    title:
+      en: DSH Demo
+    description:
+      en: A demo DSH bundle
+    engines:
+      dsh: ">=0.2.1-rc.2 <0.3.0"
+    release:
+${releaseBlock}      publishTimestamp: 1760000000
+`,
+  );
+  return pluginDir;
+}
+
+function testDshBundleAndIndex(): void {
+  const root = writeMarketplaceRoot('dsh-bundle');
+  const pluginDir = writeDshPlugin(root);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build DSH bundle');
+
+  const packageJson = readJson(join(pluginDir, 'package.json')) as {
+    name: string;
+    dsh: { manifestVersion: number; bundle: { patch: string } };
+    engines: { dsh: string };
+    agentPlugkit: { generated: boolean };
+    files: string[];
+  };
+  assert.equal(packageJson.name, '@fixture/dsh-demo');
+  assert.deepEqual(packageJson.dsh, {
+    manifestVersion: 1,
+    bundle: { patch: './cordis.patch.yml' },
+  });
+  assert.equal(packageJson.engines.dsh, '>=0.2.1-rc.2 <0.3.0');
+  assert.equal(packageJson.agentPlugkit.generated, true);
+  assert.deepEqual(packageJson.files, ['cordis.patch.yml', 'skills', 'lib']);
+
+  const patch = readFileSync(join(pluginDir, 'cordis.patch.yml'), 'utf8');
+  assert.match(patch, /@deepseek-ai\/dsh-mcp-client/);
+  assert.match(patch, /@fixture\/dsh-demo\/skill-provider/);
+  const manifest = readJson(join(pluginDir, 'lib/skill-manifest.json')) as {
+    skills: Array<{ name: string; directory: string }>;
+  };
+  assert.equal(manifest.skills[0]?.name, 'demo');
+  assert.equal(manifest.skills[0]?.directory, 'skills/demo');
+  assertOk(runCli(root, ['validate', 'dsh-demo']), 'validate DSH bundle');
+
+  const patchPath = join(pluginDir, 'cordis.patch.yml');
+  const patchBytes = readFileSync(patchPath, 'utf8');
+  rmSync(patchPath);
+  const missingPatch = runCli(root, ['validate', 'dsh-demo']);
+  assertFails(missingPatch, 'validate missing DSH patch');
+  assert.match(missingPatch.output, /DSH bundle patch/);
+  writeFileSync(patchPath, patchBytes);
+  assertOk(runCli(root, ['validate', 'dsh-demo']), 'validate restored DSH patch');
+
+  assertOk(runCli(root, ['index']), 'index DSH bundle');
+  const index = readJson(join(root, 'dsh-market.json')) as {
+    format: number;
+    plugins: Array<{
+      name: string;
+      versions: Array<{
+        version: string;
+        publishTimestamp: number;
+        source: { type: string };
+        engines: { dsh: string };
+      }>;
+    }>;
+  };
+  assert.equal(index.format, 1);
+  assert.equal(index.plugins[0]?.name, '@fixture/dsh-demo');
+  assert.equal(index.plugins[0]?.versions[0]?.version, '0.1.0');
+  assert.equal(index.plugins[0]?.versions[0]?.publishTimestamp, 1760000000);
+  assert.deepEqual(index.plugins[0]?.versions[0]?.source, { type: 'npm' });
+  assert.equal(
+    index.plugins[0]?.versions[0]?.engines.dsh,
+    '>=0.2.1-rc.2 <0.3.0',
+  );
+
+  writeFileSync(
+    join(pluginDir, 'package.json'),
+    `${JSON.stringify({ ...packageJson, version: '9.9.9' }, null, 2)}\n`,
+  );
+  const drift = runCli(root, ['validate', 'dsh-demo']);
+  assertFails(drift, 'validate DSH bundle drift');
+  assert.match(drift.output, /DSH bundle manifest/);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'rebuild DSH bundle');
+
+  const pluginYamlPath = join(pluginDir, 'plugin.yaml');
+  writeFileSync(
+    pluginYamlPath,
+    `${readFileSync(pluginYamlPath, 'utf8').split('platform:')[0]?.trimEnd()}\n`,
+  );
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build DSH opt-out');
+  for (const relative of [
+    'package.json',
+    'cordis.patch.yml',
+    'lib/skill-provider.js',
+    'lib/skill-manifest.json',
+  ]) {
+    assert.equal(
+      existsSync(join(pluginDir, relative)),
+      false,
+      `DSH artifact left behind: ${relative}`,
+    );
+  }
+  assertOk(runCli(root, ['index']), 'index after DSH opt-out');
+  assert.equal(existsSync(join(root, 'dsh-market.json')), false);
+}
+
+function testDshGitIndex(): void {
+  const root = writeMarketplaceRoot('dsh-git-index');
+  writeDshPlugin(root, 'dsh-git', 'stdio', 'git');
+  assertOk(runCli(root, ['build', 'dsh-git']), 'build DSH git bundle');
+  assertOk(runCli(root, ['index']), 'index DSH git bundle');
+  const index = readJson(join(root, 'dsh-market.json')) as {
+    plugins: Array<{
+      versions: Array<{
+        source: {
+          type: string;
+          url?: string;
+          commit?: string;
+          path?: string;
+        };
+      }>;
+    }>;
+  };
+  assert.deepEqual(index.plugins[0]?.versions[0]?.source, {
+    type: 'git',
+    url: 'https://github.com/example/plugins',
+    commit: '0123456789abcdef0123456789abcdef01234567',
+    path: 'plugins/dsh-git',
+  });
+}
+
+async function testDshSkillProviderContract(): Promise<void> {
+  const root = writeMarketplaceRoot('dsh-provider-contract');
+  const dir = writeDshPlugin(root);
+  const skillPath = join(dir, 'skills/demo/SKILL.md');
+  writeFileSync(skillPath, readFileSync(skillPath, 'utf8').replace(
+    'name: demo\n', 'name: demo\ndisable-model-invocation: true\nuser-invocable: false\n',
+  ));
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build executable DSH provider');
+  const generated = await import(pathToFileURL(join(dir, 'lib/skill-provider.js')).href);
+  let provider: any;
+  generated.apply({ skills: { registerProvider(factory: () => unknown) { provider = factory(); } } });
+  const candidates = await provider.list();
+  assert.equal(candidates.length, 1);
+  const candidate = candidates[0];
+  assert.equal(candidate.name, 'demo');
+  assert.equal(candidate.provider, provider.name);
+  assert.equal(candidate.source, 'bundled');
+  // DSH 0.2.1-rc.2 requires a finite rank and uses 600 for packaged skills.
+  assert.equal(candidate.rank, 600);
+  assert.ok(Number.isFinite(candidate.rank));
+  assert.deepEqual(candidate.invocation, { modelInvocable: false, userInvocable: false });
+  assert.equal(fileURLToPath(candidate.locator), realpathSync(skillPath));
+  assert.equal(candidate.resourceBase.kind, 'directory');
+  const loaded = await provider.get(candidate);
+  assert.equal(loaded.content, readFileSync(skillPath, 'utf8'));
+  writeFileSync(skillPath, `${loaded.content}\nUpdated body\n`);
+  assert.match((await provider.get(candidate)).content, /Updated body/);
+}
+
+function testDshSkillRevisionConflict(): void {
+  const root = writeMarketplaceRoot('dsh-skill-revision');
+  const dir = writeDshPlugin(root);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build before skill revision conflict');
+  const manifestPath = join(dir, 'lib/skill-manifest.json');
+  const before = readFileSync(manifestPath);
+  const plan = planPluginBuild(root, 'dsh-demo');
+  assert.ok(plan.expectations.some((input) => input.relativePath.endsWith('skills/demo/SKILL.md')));
+  const skillPath = join(dir, 'skills/demo/SKILL.md');
+  writeFileSync(skillPath, readFileSync(skillPath, 'utf8').replace(
+    'name: demo\n', 'name: demo\ndisable-model-invocation: true\n',
+  ));
+  const result = commitPluginBuildPlan(plan);
+  assert.equal(result.status, 'conflict');
+  assert.equal(result.diskChanged, false);
+  assert.deepEqual(readFileSync(manifestPath), before);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'rebuild changed skill metadata');
+  const manifest = readJson(manifestPath) as { skills: Array<{ invocation: { modelInvocable: boolean } }> };
+  assert.equal(manifest.skills[0]?.invocation.modelInvocable, false);
+}
+
+function testDshPatchOwnership(): void {
+  const root = writeMarketplaceRoot('dsh-patch-ownership');
+  const dir = writeDshPlugin(root);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build before patch relocation');
+  const declarationPath = join(dir, 'plugin.yaml');
+  const declaration = readFileSync(declarationPath, 'utf8');
+  writeFileSync(join(dir, 'custom.yml'), 'keep: handwritten\n');
+  const protectedPaths = [
+    'skills/demo/SKILL.md',
+    'custom.yml',
+    'package.json',
+    'cordis.patch.yml',
+    'lib/skill-provider.js',
+  ];
+  const originals = protectedPaths.map((file) => readFileSync(join(dir, file)));
+  for (const target of [
+    'skills/demo/SKILL.md',
+    'plugin.yaml',
+    'custom.yml',
+    'lib/skill-provider.js',
+  ]) {
+    const config = yaml.load(declaration) as PluginYaml;
+    config.platform!.dsh!.bundle = { patch: target };
+    writeFileSync(declarationPath, yaml.dump(config));
+    const requested = readFileSync(declarationPath);
+    const result = runCli(root, ['build', 'dsh-demo']);
+    assertFails(result, `reject DSH patch collision with ${target}`);
+    assert.match(result.output, /不能覆盖/);
+    assert.deepEqual(readFileSync(declarationPath), requested);
+    protectedPaths.forEach((file, index) => assert.deepEqual(readFileSync(join(dir, file)), originals[index]));
+  }
+  const config = yaml.load(declaration) as PluginYaml;
+  config.platform!.dsh!.bundle = { patch: 'patches/dsh.yml' };
+  writeFileSync(declarationPath, yaml.dump(config));
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build new DSH patch path');
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'rebuild owned DSH patch');
+  assert.equal(existsSync(join(dir, 'cordis.patch.yml')), false);
+  assertOk(runCli(root, ['index']), 'index custom DSH patch');
+  assert.match(readFileSync(join(dir, 'patches/dsh.yml'), 'utf8'), /insert:/);
+  const movedBack = yaml.load(readFileSync(declarationPath, 'utf8')) as PluginYaml;
+  movedBack.platform!.dsh!.bundle = { patch: 'cordis.patch.yml' };
+  writeFileSync(declarationPath, yaml.dump(movedBack));
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'revert DSH patch path');
+  assert.match(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8'), /insert:/);
+  assert.equal(existsSync(join(dir, 'patches/dsh.yml')), false);
+  assertOk(runCli(root, ['index']), 'index after DSH patch revert');
+
+  for (const patch of ['config/dsh.yml', 'patches/new.yml', 'config/dsh.yml']) {
+    const previousPackage = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    const previousPatch = previousPackage.dsh.bundle.patch;
+    config.platform!.dsh!.bundle = { patch };
+    writeFileSync(declarationPath, yaml.dump(config));
+    assertOk(runCli(root, ['build', 'dsh-demo']), `move DSH patch to ${patch}`);
+    assert.equal(existsSync(join(dir, previousPatch)), false);
+    assert.match(readFileSync(join(dir, patch), 'utf8'), /insert:/);
+    assertOk(runCli(root, ['index']), `index DSH patch at ${patch}`);
+  }
+  delete config.platform!.dsh;
+  writeFileSync(declarationPath, yaml.dump(config));
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'remove DSH custom patch on opt-out');
+  assert.equal(existsSync(join(dir, 'config/dsh.yml')), false);
+  assert.equal(readFileSync(join(dir, 'custom.yml'), 'utf8'), 'keep: handwritten\n');
+
+  // A generated package marker must not authorize deleting source files.
+  for (const optOut of [false, true]) {
+    const protectedRoot = writeMarketplaceRoot(`dsh-patch-source-cleanup-${optOut}`);
+    const protectedDir = writeDshPlugin(protectedRoot);
+    assertOk(runCli(protectedRoot, ['build', 'dsh-demo']), 'build cleanup protection fixture');
+    const packagePath = join(protectedDir, 'package.json');
+    const generated = JSON.parse(readFileSync(packagePath, 'utf8'));
+    generated.dsh.bundle.patch = './skills/demo/SKILL.md';
+    writeFileSync(packagePath, JSON.stringify(generated));
+    const sourcePath = join(protectedDir, 'skills/demo/SKILL.md');
+    const source = readFileSync(sourcePath);
+    const configPath = join(protectedDir, 'plugin.yaml');
+    const updated = yaml.load(readFileSync(configPath, 'utf8')) as PluginYaml;
+    if (optOut) delete updated.platform!.dsh;
+    else updated.platform!.dsh!.bundle = { patch: 'config/new.yml' };
+    writeFileSync(configPath, yaml.dump(updated));
+    assertOk(runCli(protectedRoot, ['build', 'dsh-demo']), 'preserve source during DSH cleanup');
+    assert.deepEqual(readFileSync(sourcePath), source);
+  }
+}
+
+function testDshIndexReadiness(): void {
+  const root = writeMarketplaceRoot('dsh-index-readiness');
+  const dir = writeDshPlugin(root);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build index readiness fixture');
+  assertOk(runCli(root, ['index']), 'index complete DSH bundle');
+  const indexPath = join(root, 'dsh-market.json');
+  const originalIndex = readFileSync(indexPath);
+  for (const file of ['package.json', 'cordis.patch.yml', 'lib/skill-provider.js', 'lib/skill-manifest.json']) {
+    const path = join(dir, file);
+    const original = readFileSync(path);
+    rmSync(path);
+    const result = runCli(root, ['index']);
+    assertFails(result, `reject index without ${file}`);
+    assert.match(result.output, /请先运行 build/);
+    assert.deepEqual(readFileSync(indexPath), originalIndex);
+    writeFileSync(path, original);
+  }
+  const declarationPath = join(dir, 'plugin.yaml');
+  const declaration = readFileSync(declarationPath, 'utf8');
+  for (const change of [
+    (config: PluginYaml) => { config.version = '0.2.0'; },
+    (config: PluginYaml) => { config.platform!.dsh!.engines.dsh = '>=0.3.0'; },
+  ]) {
+    const config = yaml.load(declaration) as PluginYaml;
+    change(config);
+    writeFileSync(declarationPath, yaml.dump(config));
+    const result = runCli(root, ['index']);
+    assertFails(result, 'reject index for stale DSH bundle');
+    assert.match(result.output, /请先运行 build/);
+    assert.deepEqual(readFileSync(indexPath), originalIndex);
+  }
+  writeFileSync(declarationPath, declaration);
+  for (const file of ['cordis.patch.yml', 'lib/skill-provider.js', 'lib/skill-manifest.json', 'skills/demo/SKILL.md']) {
+    const path = join(dir, file);
+    const original = readFileSync(path);
+    const plan = planMarketplaceIndex(root);
+    writeFileSync(path, `${original.toString('utf8')}\nchanged after plan\n`);
+    assert.equal(commitMarketplaceIndexPlan(plan).status, 'conflict');
+    assert.deepEqual(readFileSync(indexPath), originalIndex);
+    writeFileSync(path, original);
+  }
+  const config = yaml.load(declaration) as PluginYaml;
+  config.version = '0.2.0';
+  writeFileSync(declarationPath, yaml.dump(config));
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'rebuild DSH release version');
+  assertOk(runCli(root, ['index']), 'index rebuilt DSH release version');
+  const index = readJson(indexPath) as { plugins: Array<{ versions: Array<{ version: string }> }> };
+  assert.equal(index.plugins[0]?.versions[0]?.version, '0.2.0');
+}
+
+function testDshMcpQuery(): void {
+  const root = writeMarketplaceRoot('dsh-mcp-query');
+  const dir = writeDshPlugin(root);
+  const declarationPath = join(dir, 'plugin.yaml');
+  const config = yaml.load(readFileSync(declarationPath, 'utf8')) as PluginYaml;
+  const url = 'https://example.com/mcp?tenant=demo&route=a%2Fb';
+  config.components.mcp = [{ name: 'query-demo', type: 'streamable-http', url, headers: { 'X-Tenant': 'demo' } }];
+  writeFileSync(declarationPath, yaml.dump(config));
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build MCP with query parameters');
+  assertOk(runCli(root, ['validate', 'dsh-demo']), 'validate MCP with query parameters');
+  const patch = yaml.load(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')) as Array<{ insert: Array<{ name: string; config?: unknown }> }>;
+  assert.deepEqual(patch[0]?.insert.find((row) => row.name === '@deepseek-ai/dsh-mcp-client')?.config, {
+    serverName: 'query-demo', transport: 'streamable-http', url, headers: { 'X-Tenant': 'demo' },
+  });
+  config.platform!.dsh!.release!.source = { type: 'npm', registry: 'https://example.com/registry?tenant=demo' };
+  writeFileSync(declarationPath, yaml.dump(config));
+  const invalidSource = runCli(root, ['index']);
+  assertFails(invalidSource, 'registry URL query remains invalid');
+  assert.match(invalidSource.output, /query/);
+}
+
+function testDshUnsupportedMappings(): void {
+  const sseRoot = writeMarketplaceRoot('dsh-sse');
+  writeDshPlugin(sseRoot, 'dsh-sse', 'sse');
+  const sse = runCli(sseRoot, ['build', 'dsh-sse']);
+  assertFails(sse, 'build DSH SSE plugin');
+  assert.match(sse.output, /sse/);
+  assert.match(sse.output, /只支持 stdio 和 streamable-http/);
+
+  const collisionRoot = writeMarketplaceRoot('dsh-package-collision');
+  const collisionPlugin = writeDshPlugin(collisionRoot);
+  writeFileSync(
+    join(collisionPlugin, 'package.json'),
+    '{"name":"manual-package"}\n',
+  );
+  const collision = runCli(collisionRoot, ['build', 'dsh-demo']);
+  assertFails(collision, 'build DSH package collision');
+  assert.match(collision.output, /手写的 package\.json/);
+
+  const invalidRoot = writeMarketplaceRoot('dsh-invalid-schema');
+  const invalidPlugin = writeDshPlugin(invalidRoot);
+  const invalidYaml = join(invalidPlugin, 'plugin.yaml');
+  writeFileSync(
+    invalidYaml,
+    readFileSync(invalidYaml, 'utf8').replace(
+      '    engines:\n      dsh: ">=0.2.1-rc.2 <0.3.0"\n',
+      '',
+    ),
+  );
+  const invalid = runCli(invalidRoot, ['build', 'dsh-demo']);
+  assertFails(invalid, 'build DSH missing engines');
+  assert.match(invalid.output, /engines/);
+
+  const unbuiltRoot = writeMarketplaceRoot('dsh-index-unbuilt');
+  writeDshPlugin(unbuiltRoot);
+  const unbuilt = runCli(unbuiltRoot, ['index']);
+  assertFails(unbuilt, 'index DSH without build');
+  assert.match(unbuilt.output, /请先运行 build/);
+  const unbuiltValidate = runCli(unbuiltRoot, ['validate', 'dsh-demo']);
+  assertFails(unbuiltValidate, 'validate DSH without build');
+  assert.match(unbuiltValidate.output, /DSH bundle manifest/);
+
+  const hookRoot = writeMarketplaceRoot('dsh-hooks-warning');
+  const hookPlugin = writeDshPlugin(hookRoot);
+  const hookYaml = join(hookPlugin, 'plugin.yaml');
+  writeFileSync(
+    hookYaml,
+    readFileSync(hookYaml, 'utf8').replace(
+      'platform:',
+      '  hooks:\n    - event: PreToolUse\n      command: ./hooks/check.sh\nplatform:',
+    ),
+  );
+  const hookBuild = runCli(hookRoot, ['build', 'dsh-demo']);
+  assertOk(hookBuild, 'build DSH with hooks warning');
+  assert.match(hookBuild.output, /没有 hooks 的声明式消费者/);
+  assert.equal(existsSync(join(hookPlugin, 'package.json')), true);
+
+  const overwriteRoot = writeMarketplaceRoot('dsh-patch-overwrite');
+  const overwritePlugin = writeDshPlugin(overwriteRoot);
+  const overwriteYaml = join(overwritePlugin, 'plugin.yaml');
+  writeFileSync(
+    overwriteYaml,
+    readFileSync(overwriteYaml, 'utf8').replace(
+      '    engines:',
+      '    bundle:\n      patch: plugin.json\n    engines:',
+    ),
+  );
+  const overwrite = runCli(overwriteRoot, ['build', 'dsh-demo']);
+  assertFails(overwrite, 'build DSH patch overwrite guard');
+  assert.match(overwrite.output, /不能覆盖/);
+  assert.equal(existsSync(join(overwritePlugin, 'cordis.patch.yml')), false);
+}
+
+function testInstallRepoDsh(): void {
+  const root = writeMarketplaceRoot('install-repo-dsh');
+  writeDshPlugin(root);
+  assertOk(runCli(root, ['build', 'dsh-demo']), 'build install-repo dsh fixture');
+
+  const binDir = join(tempRoot('install-repo-dsh-bin'), 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const fakeDsh = join(binDir, 'dsh');
+  const logPath = join(binDir, 'calls.log');
+  writeFileSync(
+    fakeDsh,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$DSH_FAKE_LOG"
+if [ "$1" = "--version" ]; then printf '0.2.1-rc.2\\n'; exit 0; fi
+exit 0
+`,
+  );
+  chmodSync(fakeDsh, 0o755);
+  const fakeGit = join(binDir, 'git');
+  writeFileSync(
+    fakeGit,
+    `#!/bin/sh
+if [ "$1" = "--version" ]; then printf 'git version 2\\n'; exit 0; fi
+if [ "$1" = "ls-remote" ]; then printf '0123456789abcdef0123456789abcdef01234567\\tHEAD\\n'; exit 0; fi
+exit 1
+`,
+  );
+  chmodSync(fakeGit, 0o755);
+
+  const env = {
+    PATH: `${binDir}:${process.env.PATH ?? ''}`,
+    DSH_FAKE_LOG: logPath,
+  };
+  const local = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      root,
+      '--agent',
+      'dsh',
+      '--plugin',
+      'dsh-demo',
+      '--dsh-profile',
+      'demo',
+    ],
+    env,
+  );
+  assertOk(local, 'install-repo dsh local');
+  assert.match(local.output, /\[完成\] DSH/);
+  assert.match(local.output, /没有市场注册 CLI/);
+  assert.match(local.output, /插件 dsh-demo 已安装/);
+  const localCalls = readFileSync(logPath, 'utf8').trim().split('\n');
+  assert.ok(
+    localCalls.some(
+      (call) =>
+        call.startsWith('plugin --profile demo add ') &&
+        call.endsWith('/plugins/dsh-demo'),
+    ),
+    `missing local DSH install call: ${localCalls.join('\n')}`,
+  );
+
+  const pluginDir = join(root, 'plugins/dsh-demo');
+  const outside = tempRoot('dsh-install-external');
+  for (const file of ['package.json', 'cordis.patch.yml', 'lib/skill-provider.js', 'lib/skill-manifest.json']) {
+    const target = join(pluginDir, file);
+    const original = readFileSync(target);
+    const external = join(outside, file);
+    mkdirSync(dirname(external), { recursive: true });
+    writeFileSync(external, original);
+    rmSync(target);
+    symlinkSync(external, target);
+    writeFileSync(logPath, '');
+    const unsafe = runTsxWithEnv(
+      [cliPath, 'install-repo', root, '--agent', 'dsh', '--plugin', 'dsh-demo'],
+      env,
+    );
+    assertFails(unsafe, `reject DSH symlink ${file}`);
+    assert.match(unsafe.output, /符号链接/);
+    assert.doesNotMatch(readFileSync(logPath, 'utf8'), /^plugin /m);
+    assert.deepEqual(readFileSync(external), original);
+    rmSync(target);
+    writeFileSync(target, original);
+  }
+
+  const providerDirectory = join(pluginDir, 'lib');
+  const externalDirectory = join(outside, 'linked-lib');
+  renameSync(providerDirectory, externalDirectory);
+  symlinkSync(externalDirectory, providerDirectory);
+  writeFileSync(logPath, '');
+  const unsafeDirectory = runTsxWithEnv(
+    [cliPath, 'install-repo', root, '--agent', 'dsh', '--plugin', 'dsh-demo'],
+    env,
+  );
+  assertFails(unsafeDirectory, 'reject DSH symlink parent directory');
+  assert.match(unsafeDirectory.output, /符号链接/);
+  assert.doesNotMatch(readFileSync(logPath, 'utf8'), /^plugin /m);
+  rmSync(providerDirectory);
+  renameSync(externalDirectory, providerDirectory);
+
+  const staleRoot = writeMarketplaceRoot('install-repo-dsh-stale');
+  const stalePlugin = writeDshPlugin(staleRoot);
+  assertOk(runCli(staleRoot, ['build', 'dsh-demo']), 'build stale DSH fixture');
+  const staleYaml = join(stalePlugin, 'plugin.yaml');
+  writeFileSync(
+    staleYaml,
+    readFileSync(staleYaml, 'utf8').replace('version: "0.1.0"', 'version: "0.2.0"'),
+  );
+  const stale = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      staleRoot,
+      '--agent',
+      'dsh',
+      '--plugin',
+      'dsh-demo',
+    ],
+    env,
+  );
+  assert.equal(stale.status, 1, stale.output);
+  assert.match(stale.output, /不一致|请先运行/);
+
+  const manual = runTsxWithEnv(
+    [cliPath, 'install-repo', root, '--agent', 'dsh'],
+    env,
+  );
+  assert.equal(manual.status, 1, manual.output);
+  assert.match(manual.output, /\[需手动\] DSH/);
+  assert.match(manual.output, /dsh-market\.json/);
+
+  const git = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      'owner/repo',
+      '--agent',
+      'dsh',
+      '--plugin',
+      'dsh-demo',
+      '--dsh-profile',
+      'demo',
+    ],
+    env,
+  );
+  assertOk(git, 'install-repo dsh git');
+  const gitCalls = readFileSync(logPath, 'utf8').trim().split('\n');
+  assert.ok(
+    gitCalls.some((call) =>
+      call.includes(
+        'git+https://github.com/owner/repo.git#0123456789abcdef0123456789abcdef01234567&path:/plugins/dsh-demo',
+      ),
+    ),
+    `missing pinned Git install call: ${gitCalls.join('\n')}`,
+  );
+
+  const pinned = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      'https://github.com/example/plugins',
+      '--agent',
+      'dsh',
+      '--plugin',
+      'pinned',
+      '--dsh-profile',
+      'demo',
+      '--dsh-commit',
+      '89abcdef0123456789abcdef0123456789abcdef',
+      '--dsh-path',
+      'packages/pinned',
+    ],
+    env,
+  );
+  assertOk(pinned, 'install-repo dsh git pinned');
+  const pinnedCalls = readFileSync(logPath, 'utf8').trim().split('\n');
+  assert.ok(
+    pinnedCalls.some((call) =>
+      call.includes(
+        'git+https://github.com/example/plugins.git#89abcdef0123456789abcdef0123456789abcdef&path:/packages/pinned',
+      ),
+    ),
+    `missing pinned Git install call: ${pinnedCalls.join('\n')}`,
+  );
+
+  const desktop = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      root,
+      '--agent',
+      'dsh',
+      '--plugin',
+      'dsh-demo',
+      '--dsh-profile',
+      'desktop',
+    ],
+    env,
+  );
+  assert.equal(desktop.status, 1, desktop.output);
+  assert.match(desktop.output, /desktop profile/);
+
+  const unknown = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      root,
+      '--agent',
+      'dsh',
+      '--plugin',
+      'missing',
+    ],
+    env,
+  );
+  assert.equal(unknown.status, 1, unknown.output);
+  assert.match(unknown.output, /没有找到带 platform\.dsh 的插件/);
+
+  const unbuiltRoot = writeMarketplaceRoot('install-repo-dsh-unbuilt');
+  writeDshPlugin(unbuiltRoot);
+  const unbuilt = runTsxWithEnv(
+    [
+      cliPath,
+      'install-repo',
+      unbuiltRoot,
+      '--agent',
+      'dsh',
+      '--plugin',
+      'dsh-demo',
+    ],
+    env,
+  );
+  assert.equal(unbuilt.status, 1, unbuilt.output);
+  assert.match(unbuilt.output, /请先运行|缺少生成的 package\.json/);
+}
+
 function testBuildIndexValidateAndRelease(): void {
   const root = writeMarketplaceRoot('full-flow');
   writeSkillPlugin(root);
@@ -1311,13 +2013,22 @@ function testValidateSemanticSourceCompatibility(): void {
   );
 }
 
-const tests: Array<[string, () => void]> = [
+const tests: Array<[string, () => void | Promise<void>]> = [
   ['help and version', testHelpAndVersion],
   ['init-repo', testInitRepo],
   ['init types build and validate', testInitTypesBuildAndValidate],
   ['add components', testAddComponents],
   ['import skill', testImportSkill],
   ['build index validate and release', testBuildIndexValidateAndRelease],
+  ['DSH bundle and market index', testDshBundleAndIndex],
+  ['DSH git market index', testDshGitIndex],
+  ['DSH executable skill provider contract', testDshSkillProviderContract],
+  ['DSH skill source revision conflict', testDshSkillRevisionConflict],
+  ['DSH patch ownership', testDshPatchOwnership],
+  ['DSH index readiness and revision conflicts', testDshIndexReadiness],
+  ['DSH MCP query parameters', testDshMcpQuery],
+  ['DSH unsupported mappings', testDshUnsupportedMappings],
+  ['install-repo DSH target', testInstallRepoDsh],
   ['Agent Plugins source schema validation', testAgentPluginsSourceSchemaValidation],
   ['Codex interface schema validation', testCodexInterfaceSchemaValidation],
   ['validate rejects drift and bad references', testValidateRejectsDriftAndBadReferences],
@@ -1326,6 +2037,6 @@ const tests: Array<[string, () => void]> = [
 ];
 
 for (const [name, test] of tests) {
-  test();
+  await test();
   console.log(`✓ ${name}`);
 }

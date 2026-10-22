@@ -10,8 +10,8 @@ Use this skill when creating or maintaining an `agent-plugkit` marketplace repos
 
 ## Working Model
 
-- Treat `plugin.yaml` as the source of truth for the Agent Plugins 1.0 portable package, Claude Code and Codex native artifacts, and all client marketplace indexes.
-- Keep portable and client-specific layers distinct: Agent Plugins discovers only root `plugin.json`, immediate-child `skills/`, and optional root `mcp.json`; marketplace registration and installation belong to each client.
+- Treat `plugin.yaml` as the source of truth for the Agent Plugins 1.0 portable package, Claude Code and Codex native artifacts, DSH bundles / format-1 market index, and all client marketplace indexes.
+- Keep portable and client-specific layers distinct: Agent Plugins discovers only root `plugin.json`, immediate-child `skills/`, and optional root `mcp.json`; DSH reads a `package.json` with `dsh.bundle.patch` plus `cordis.patch.yml`; marketplace registration and installation belong to each client.
 - Treat a plugin as the namespace and container. Add related skills or platform components under the existing plugin when they belong together.
 - Prefer `agent-plugkit add <skill|mcp|hook|lsp> <plugin-name> <component-name>` when extending an existing plugin.
 - Prefer `agent-plugkit init <plugin-name> --type <skill|mcp|hook|lsp>` when creating a new plugin.
@@ -38,6 +38,16 @@ Use this skill when creating or maintaining an `agent-plugkit` marketplace repos
    agent-plugkit install-repo OWNER/REPO --agent claude --agent codex
    agent-plugkit install-repo /path/to/marketplace --all
    ```
+
+7. For a DSH profile, install explicit bundles only when the user asks:
+
+   ```bash
+   agent-plugkit install-repo /path/to/marketplace --agent dsh --plugin my-plugin --dsh-profile web
+   agent-plugkit install-repo owner/repo --agent dsh --plugin my-plugin --dsh-profile web
+   ```
+
+   DSH has no marketplace-registration CLI, so `--plugin` is required for the DSH target;
+   without it `install-repo` reports a manual Discover step instead of pretending registration.
 
 ## Client Delivery
 
@@ -70,12 +80,19 @@ none completed or preflight failed, and `130` means interruption. Do not claim r
 merely because `build`, `index`, `validate`, or `release-local` passed; use the per-target
 `install-repo` summary as the evidence.
 
+DSH is an `install-repo` target, but its capability differs: it has no marketplace-registration
+CLI. With `--plugin`, the DSH target runs `dsh plugin --profile <name> add <bundle>`; without it, it
+reports `[需手动]` and tells the user to add `dsh-market.json` in DSH Web's Custom plugin markets
+(the experimental plugin market bundle must be enabled). Git sources require `--plugin`; use
+`--dsh-commit`/`--dsh-path` for a non-default pin or package directory. Do not claim DSH bundles were
+installed merely because `build` or `index` passed.
+
 Marketplace registration is not plugin installation. Run a client's plugin-install command only
 under a separate explicit request.
 
 ## Contracts
 
-- Do not edit generated root `plugin.json`/`mcp.json`, `.claude-plugin`, `.codex-plugin`, `.mcp.json`, `.lsp.json`, `hooks/hooks.json`, `.github/plugin/marketplace.json`, `.cursor-plugin/marketplace.json`, `.grok-plugin/marketplace.json`, root `marketplace.json`, or other generated indexes by hand.
+- Do not edit generated root `plugin.json`/`mcp.json`, `.claude-plugin`, `.codex-plugin`, `.mcp.json`, `.lsp.json`, `hooks/hooks.json`, DSH `package.json`/`cordis.patch.yml`/`lib/`, `.github/plugin/marketplace.json`, `.cursor-plugin/marketplace.json`, `.grok-plugin/marketplace.json`, root `marketplace.json`, or other generated indexes by hand.
 - Keep canonical plugin names to 2–64 lowercase letters, digits, or single hyphens; start and end with an alphanumeric character and never use consecutive `--`.
 - Keep component paths relative to the plugin directory.
 - Keep every portable Skill at `skills/<name>/SKILL.md`; its frontmatter `name` must match the immediate parent directory and its `description` must be present.
@@ -84,4 +101,6 @@ under a separate explicit request.
 - For multi-skill plugins, add child skills under the plugin instead of creating unrelated top-level plugin IDs.
 - When adding MCP, hook, or LSP components, keep the component name stable because generated manifests use it as an identifier.
 - `import-skill` never rewrites the copied `SKILL.md`. Fix a mismatched frontmatter name or description at the source, or edit the plugin after import.
-- `install-repo` treats its source as read-only. It does not build, validate, repair, commit, push, publish, or install Marketplace contents.
+- `platform.dsh` is opt-in; it maps Skills and MCP only. DSH 0.2.1-rc.2 has no declarative hooks/LSP equivalent; do not silently drop them. Reject `sse` MCP and bundle-relative `cwd`/command for DSH.
+- `dsh-market.json` only lists plugins with `platform.dsh.release`; its npm/Git source must be exact and its `engines.dsh` must be copied unchanged.
+- `install-repo` treats its source as read-only. They do not build, validate, repair, commit, push, publish, or install Marketplace contents beyond the explicit client commands.

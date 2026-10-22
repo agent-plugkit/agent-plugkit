@@ -28,9 +28,11 @@ export function runBuild(
 
   for (const n of names) {
     try {
-      const result = commitPluginBuildPlan(
-        planPluginBuild(context.rootDir, n),
-      );
+      const plan = planPluginBuild(context.rootDir, n);
+      for (const warning of plan.warnings) {
+        console.log(chalk.yellow(`  ⚠ ${warning}`));
+      }
+      const result = commitPluginBuildPlan(plan);
       if (result.status !== 'committed' && result.status !== 'verified') {
         throw new Error(
           'message' in result ? result.message : '生成物提交没有完成',

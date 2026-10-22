@@ -24,6 +24,12 @@ import {
   buildAgentPluginMcpConfig,
 } from '../adapters/agent-plugins.js';
 import { isStdioMcp } from '../adapters/mcp.js';
+import {
+  buildDshBundleArtifacts,
+  isGeneratedDshPackageJson,
+  readGeneratedDshPackageJson,
+  validateDshReleaseDeclaration,
+} from '../adapters/dsh.js';
 import type { PluginYaml } from '../schema/plugin-yaml.js';
 import {
   AuthorizedPathError,
@@ -64,7 +70,7 @@ interface MutablePluginHealth {
   version?: string;
   componentCount: number;
   componentKinds: Array<'Skill' | 'MCP' | 'Hook' | 'LSP'>;
-  platforms: Array<'Agent Plugins' | 'Claude Code' | 'Codex'>;
+  platforms: Array<'Agent Plugins' | 'Claude Code' | 'Codex' | 'DSH'>;
   source: SourceValidity;
   references: ReferenceValidity;
   generated: GeneratedFreshness;
@@ -1306,6 +1312,79 @@ function validateGeneratedFile(
   }
 }
 
+function validateGeneratedText(
+  authorization: AuthorizedRoot,
+  plugin: MutablePluginHealth,
+  collector: HealthCollector,
+  relativePath: string,
+  expected: string | null,
+  displayLabel: string,
+  diagnosticLabel: string,
+  includeInHealth: boolean,
+  beforeGeneratedRead?: (path: string) => void,
+): void {
+  let path: string;
+  try {
+    path = resolveAuthorizedPath(authorization, relativePath);
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : String(error);
+    generatedProblem(
+      collector,
+      plugin,
+      'stale',
+      'GENERATED_UNSAFE_PATH',
+      `${diagnosticLabel} 无法确认授权范围: ${relativePath}: ${message}`,
+      displayLabel,
+      relativePath,
+      includeInHealth,
+    );
+    return;
+  }
+  if (!existsSync(path)) {
+    if (expected !== null) {
+      generatedProblem(
+        collector,
+        plugin,
+        'missing',
+        'GENERATED_MISSING',
+        `${diagnosticLabel} 缺失，请重新运行 build: ${path}`,
+        displayLabel,
+        relativePath,
+        includeInHealth,
+      );
+    }
+    return;
+  }
+  if (expected === null) {
+    generatedProblem(
+      collector,
+      plugin,
+      'stale',
+      'GENERATED_OBSOLETE',
+      `${diagnosticLabel} 已过期，请删除或重新运行 build: ${path}`,
+      displayLabel,
+      relativePath,
+      includeInHealth,
+    );
+    return;
+  }
+  beforeGeneratedRead?.(path);
+  const actual = readFileSync(path, 'utf-8');
+  if (actual !== expected) {
+    generatedProblem(
+      collector,
+      plugin,
+      'stale',
+      'GENERATED_STALE',
+      `${diagnosticLabel} 与 plugin.yaml 派生结果不一致，请重新运行 build: ${path}`,
+      displayLabel,
+      relativePath,
+      includeInHealth,
+    );
+  }
+}
+
 function validateGeneratedFiles(
   authorization: AuthorizedRoot,
   config: PluginYaml,
@@ -1391,6 +1470,109 @@ function validateGeneratedFiles(
     includeInHealth,
     beforeGeneratedRead,
   );
+  if (config.platform?.dsh !== undefined) {
+    let dshArtifacts;
+    try {
+      validateDshReleaseDeclaration(config);
+      dshArtifacts = buildDshBundleArtifacts(
+        config,
+        authorization.canonicalPath,
+      );
+    } catch (error) {
+      semanticSourceProblem(
+        collector,
+        plugin,
+        'DSH_BUNDLE_INVALID',
+        error instanceof Error ? error.message : String(error),
+        {
+          title: 'DSH bundle 声明无法生成',
+          summary: `“${plugin.displayName}”的 platform.dsh 配置不完整或与 DSH 契约不兼容。`,
+          field: 'platform.dsh',
+        },
+      );
+      return;
+    }
+    if (dshArtifacts !== null) {
+      validateGeneratedFile(
+        authorization,
+        plugin,
+        collector,
+        'package.json',
+        dshArtifacts.packageJson,
+        'DSH bundle manifest',
+        'DSH bundle manifest',
+        includeInHealth,
+        beforeGeneratedRead,
+      );
+      validateGeneratedText(
+        authorization,
+        plugin,
+        collector,
+        dshArtifacts.patchRelativePath,
+        dshArtifacts.patch,
+        'DSH bundle patch',
+        'DSH bundle patch',
+        includeInHealth,
+        beforeGeneratedRead,
+      );
+      validateGeneratedText(
+        authorization,
+        plugin,
+        collector,
+        'lib/skill-provider.js',
+        dshArtifacts.skillProvider?.source ?? null,
+        'DSH skill provider',
+        'DSH skill provider',
+        includeInHealth,
+        beforeGeneratedRead,
+      );
+      validateGeneratedText(
+        authorization,
+        plugin,
+        collector,
+        'lib/skill-manifest.json',
+        dshArtifacts.skillProvider?.manifest ?? null,
+        'DSH skill manifest',
+        'DSH skill manifest',
+        includeInHealth,
+        beforeGeneratedRead,
+      );
+    }
+  } else if (isGeneratedDshPackageJson(readGeneratedDshPackageJson(authorization.canonicalPath))) {
+    validateGeneratedFile(
+      authorization,
+      plugin,
+      collector,
+      'package.json',
+      null,
+      'DSH bundle manifest',
+      'DSH bundle manifest',
+      includeInHealth,
+      beforeGeneratedRead,
+    );
+    validateGeneratedText(
+      authorization,
+      plugin,
+      collector,
+      'lib/skill-provider.js',
+      null,
+      'DSH skill provider',
+      'DSH skill provider',
+      includeInHealth,
+      beforeGeneratedRead,
+    );
+    validateGeneratedText(
+      authorization,
+      plugin,
+      collector,
+      'lib/skill-manifest.json',
+      null,
+      'DSH skill manifest',
+      'DSH skill manifest',
+      includeInHealth,
+      beforeGeneratedRead,
+    );
+  }
 }
 
 function scanPlugin(
@@ -1609,7 +1791,12 @@ function scanPlugin(
   plugin.version = config.version;
   plugin.componentKinds = listComponentKinds(config);
   plugin.componentCount = componentCount(config);
-  plugin.platforms = ['Agent Plugins', 'Claude Code', 'Codex'];
+  plugin.platforms = [
+    'Agent Plugins',
+    'Claude Code',
+    'Codex',
+    ...(config.platform?.dsh === undefined ? [] : (['DSH'] as const)),
+  ];
   let deferredNameMismatch:
     | { readonly code: string; readonly message: string }
     | undefined;
@@ -1883,7 +2070,7 @@ function scanWorkspaceHealthUnsafe(
           : 'ready';
   const platforms = Array.from(
     new Set(mutablePlugins.flatMap((plugin) => plugin.platforms)),
-  ) as Array<'Agent Plugins' | 'Claude Code' | 'Codex'>;
+  ) as Array<'Agent Plugins' | 'Claude Code' | 'Codex' | 'DSH'>;
 
   const snapshot: WorkspaceHealthSnapshot = {
     overall,

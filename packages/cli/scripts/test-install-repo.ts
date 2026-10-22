@@ -1390,6 +1390,7 @@ async function testCommandSelectionAndPresentation(): Promise<void> {
     'copilot',
     'vscode',
     'cursor',
+    'dsh',
   ]);
 
   let interruptedAdds = 0;

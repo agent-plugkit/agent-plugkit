@@ -4,7 +4,7 @@
 - 适用表面：`agent-plugkit` CLI
 - 当前交互命令：`install-repo`
 - 行为契约：[`packages/cli/README.md`](../../packages/cli/README.md#agent-plugins-and-client-marketplaces)
-- 最后更新：2026-08-16
+- 最后更新：2026-10-21
 
 本文是仓库终端呈现的 canonical。它拥有信息层级、键盘映射、状态呈现和可访问性；命令参数、
 来源、目标语义、退出码、幂等性与副作用由 CLI README 和端到端测试共同约束，本文不复制实现细节。
@@ -31,6 +31,7 @@
   4. GitHub Copilot    [缺少 CLI]
   5. VS Code           [可自动]
   6. Cursor            [需手动]
+  7. DSH               [需手动]
 
 默认：1,2,3,5
 输入编号（逗号分隔），输入 all 选择全部，直接回车接受默认：
@@ -69,6 +70,15 @@ VS Code 成功行同时提示重新加载窗口；组织策略覆盖用户设置
 安装，其每个插件沿用注册状态（如 `[缺少 CLI]`）并在消息中写明“Marketplace 未注册，未安装 <插件>”；
 不支持自动安装的目标显示 `[需手动]`。最终汇总在“注册结果”之后增加同样分为“已完成/未完成”的
 “插件安装结果”，最后只打印一行合并后的退出码。
+
+## DSH target
+
+DSH 复用 `install-repo` 入口，但没有市场注册 CLI。没有 `--plugin` 时，DSH 目标显示 `[需手动]`，
+恢复入口指向 DSH Web 的 Custom plugin markets；不会打印“已注册”。有 `--plugin` 时，先打印一行
+说明“DSH 没有市场注册 CLI”，然后进入插件安装阶段：每个插件开始前打印
+`dsh plugin --profile <name> add <bundle>`，完成后打印 `[完成] DSH：插件 <name> ...` 或对应失败
+状态。Git 来源要求 `--plugin`，可选 `--dsh-commit`/`--dsh-path`；没有 commit 时先执行
+`git ls-remote HEAD`，再安装 commit-pinned spec。
 
 ## 窄终端与可访问性
 

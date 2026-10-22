@@ -43,7 +43,7 @@ export interface WorkspacePluginHealth {
   readonly version?: string;
   readonly componentCount: number;
   readonly componentKinds: readonly ('Skill' | 'MCP' | 'Hook' | 'LSP')[];
-  readonly platforms: readonly ('Agent Plugins' | 'Claude Code' | 'Codex')[];
+  readonly platforms: readonly ('Agent Plugins' | 'Claude Code' | 'Codex' | 'DSH')[];
   readonly source: SourceValidity;
   readonly references: ReferenceValidity;
   readonly generated: GeneratedFreshness;
@@ -88,7 +88,7 @@ export interface WorkspaceHealthSnapshot {
     readonly pluginCount: number;
     readonly componentCount: number;
     readonly platformCount: number;
-    readonly platforms: readonly ('Agent Plugins' | 'Claude Code' | 'Codex')[];
+    readonly platforms: readonly ('Agent Plugins' | 'Claude Code' | 'Codex' | 'DSH')[];
   };
   readonly plugins: readonly WorkspacePluginHealth[];
   readonly issues: readonly WorkspaceHealthIssue[];
@@ -233,7 +233,7 @@ function isHealthPlugin(value: unknown): boolean {
     ) &&
     Array.isArray(value.platforms) &&
     value.platforms.every((platform) =>
-      new Set(['Agent Plugins', 'Claude Code', 'Codex']).has(String(platform)),
+      new Set(['Agent Plugins', 'Claude Code', 'Codex', 'DSH']).has(String(platform)),
     ) &&
     (value.source === 'valid' || value.source === 'invalid') &&
     new Set(['valid', 'invalid', 'unknown']).has(String(value.references)) &&
@@ -409,7 +409,7 @@ export function isWorkspaceHealthSnapshot(
     (value.summary.platformCount as number) >= 0 &&
     Array.isArray(value.summary.platforms) &&
     value.summary.platforms.every((platform) =>
-      new Set(['Agent Plugins', 'Claude Code', 'Codex']).has(String(platform)),
+      new Set(['Agent Plugins', 'Claude Code', 'Codex', 'DSH']).has(String(platform)),
     ) &&
     Array.isArray(value.plugins) &&
     value.plugins.every(isHealthPlugin) &&

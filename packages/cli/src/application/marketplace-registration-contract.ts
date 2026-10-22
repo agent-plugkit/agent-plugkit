@@ -5,6 +5,7 @@ export const AGENT_TARGET_IDS = [
   'copilot',
   'vscode',
   'cursor',
+  'dsh',
 ] as const;
 
 export type AgentTargetId = (typeof AGENT_TARGET_IDS)[number];
