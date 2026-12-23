@@ -1,6 +1,6 @@
 {
   "name": "agent-plugkit",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": false,
   "description": "Build AI agent plugin marketplaces from standard Agent Plugins packages",
   "license": "MIT",
