@@ -450,3 +450,6 @@ try {
   process.stderr.write(`[agent-plugkit] ${plugin}: ${label} failed: ${error}\n`);
   process.exitCode = 1;
 }
+// If a handler ignores its input, Windows keeps this process alive until nothing holds that pipe any
+// more, not even a background process. Output is written synchronously there, so it is safe to leave.
+if (process.platform === 'win32') process.exit();
