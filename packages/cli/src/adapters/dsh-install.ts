@@ -1,5 +1,5 @@
 /**
- * DSH install primitives for the `install-repo --agent dsh` target.
+ * DSH install primitives for the `install --agent dsh` target.
  *
  * DSH has no marketplace-registration CLI. Its documented package operation is
  * `dsh plugin --profile <name> add <spec>`, so this adapter treats the target's
@@ -8,10 +8,8 @@
  * mapping; terminal rendering stays in the command layer.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
-import { resolve } from 'node:path';
 import type {
+  FindDshBundles,
   MarketplaceRegistrationSource,
   PluginInstallResult,
   RegistrationInvocation,
@@ -22,24 +20,14 @@ import {
   type ProcessResult,
   type ProcessRunner,
 } from '../infrastructure/process-runner.js';
-import {
-  loadAllPlugins,
-  resolveRepoContext,
-} from '../utils/helpers.js';
-import {
-  buildDshBundleArtifacts,
-  isGeneratedDshPackageJson,
-} from './dsh.js';
-import {
-  authorizeExistingDirectory,
-  resolveAuthorizedPath,
-} from '../infrastructure/authorized-path.js';
 
 export interface DshInstallRequest {
   readonly plugins: readonly string[];
   readonly profile: string;
   readonly commit?: string;
   readonly path?: string;
+  /** Required for local sources; without it nothing can be checked, so nothing is installed. */
+  readonly findBundles?: FindDshBundles;
   readonly runner?: ProcessRunner;
   readonly signal?: AbortSignal;
   readonly onInvocation?: (invocation: RegistrationInvocation) => void;
@@ -202,101 +190,23 @@ async function resolveGitCommit(
   return match[1];
 }
 
-function preflightBundle(
-  config: Parameters<typeof buildDshBundleArtifacts>[0],
-  dir: string,
-): string | undefined {
-  let bundle: ReturnType<typeof buildDshBundleArtifacts>;
-  try {
-    bundle = buildDshBundleArtifacts(config, dir);
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  if (bundle === null) {
-    return '插件没有声明 platform.dsh；请先运行 agent-plugkit build。';
-  }
-  const authorization = authorizeExistingDirectory(dir);
-  const packagePath = resolveAuthorizedPath(authorization, 'package.json');
-  if (!existsSync(packagePath)) {
-    return '缺少生成的 package.json；请先运行 agent-plugkit build。';
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(packagePath, 'utf-8')) as unknown;
-  } catch {
-    return 'package.json 不是有效 JSON；请重新运行 agent-plugkit build。';
-  }
-  if (!isGeneratedDshPackageJson(parsed)) {
-    return 'package.json 不是 agent-plugkit 生成的 DSH bundle；请重新运行 build。';
-  }
-  if (!isDeepStrictEqual(parsed, bundle.packageJson)) {
-    return 'DSH package.json 与当前 plugin.yaml 不一致；请重新运行 agent-plugkit build。';
-  }
-  const patchPath = resolveAuthorizedPath(authorization, bundle.patchRelativePath);
-  if (!existsSync(patchPath)) {
-    return '缺少 DSH bundle patch；请重新运行 agent-plugkit build。';
-  }
-  if (readFileSync(patchPath, 'utf-8') !== bundle.patch) {
-    return 'DSH bundle patch 与当前 plugin.yaml 不一致；请重新运行 agent-plugkit build。';
-  }
-  if (bundle.skillProvider !== undefined) {
-    const providerPath = resolveAuthorizedPath(authorization, bundle.skillProvider.relativePath);
-    const manifestPath = resolveAuthorizedPath(authorization, bundle.skillProvider.manifestRelativePath);
-    if (
-      !existsSync(providerPath) ||
-      readFileSync(providerPath, 'utf-8') !==
-        bundle.skillProvider.source
-    ) {
-      return 'DSH skill provider 缺失或与当前声明不一致；请重新运行 agent-plugkit build。';
-    }
-    if (
-      !existsSync(manifestPath) ||
-      readFileSync(
-        manifestPath,
-        'utf-8',
-      ) !== bundle.skillProvider.manifest
-    ) {
-      return 'DSH skill manifest 缺失或与当前声明不一致；请重新运行 agent-plugkit build。';
-    }
-  }
-  return undefined;
-}
-
-function localTargets(
-  sourcePath: string,
-  request: DshInstallRequest,
-): DshTarget[] {
+/** 本地来源安装 generated/dsh/ 里的 bundle；先确认它已经生成，并且和源插件一致。 */
+function localTargets(sourcePath: string, request: DshInstallRequest): DshTarget[] {
   if (request.commit !== undefined || request.path !== undefined) {
     throw new DshProblem(
-      '--dsh-commit 与 --dsh-path 只适用于 Git 来源；本地来源请直接传入已 build 的插件目录。',
+      '--dsh-commit 与 --dsh-path 只适用于 Git 来源；本地来源直接使用 generated/dsh/ 里的 bundle。',
     );
   }
-  const context = resolveRepoContext(sourcePath);
-  const dshPlugins = loadAllPlugins(context).filter(
-    ({ config }) => config.platform?.dsh !== undefined,
-  );
-  const requested = [...new Set(request.plugins)];
-  const selected = dshPlugins.filter(
-    ({ name, config }) =>
-      requested.includes(name) || requested.includes(config.name),
-  );
-  const found = new Set(
-    selected.flatMap(({ name, config }) => [name, config.name]),
-  );
-  const missing = requested.filter((name) => !found.has(name));
-  if (missing.length > 0) {
-    throw new DshProblem(
-      `没有找到带 platform.dsh 的插件: ${missing.join(', ')}`,
-    );
+  if (request.findBundles === undefined) {
+    throw new DshProblem('没有办法核对本地 bundle，不能安装。');
   }
-  if (selected.length === 0) {
-    throw new DshProblem('当前 marketplace 没有声明 platform.dsh 的插件。');
-  }
-  return selected.map(({ name, dir, config }) => ({
-    name: config.name,
-    spec: resolve(dir),
-    preflight: preflightBundle(config, dir),
-  }));
+  return request
+    .findBundles(sourcePath, [...new Set(request.plugins)])
+    .map(({ name, path, problem }) => ({
+      name,
+      spec: path,
+      ...(problem === undefined ? {} : { preflight: problem }),
+    }));
 }
 
 async function gitTargets(
@@ -323,7 +233,7 @@ async function gitTargets(
       httpsUrl,
       commit,
       request.path === undefined
-        ? safePackagePath(`plugins/${name}`)
+        ? safePackagePath(`generated/dsh/${name}`)
         : safePackagePath(request.path),
     ),
   }));
@@ -408,7 +318,7 @@ export async function inspectDshInstall(
         return {
           status: 'failed',
           message: `${invalid.name}: ${invalid.preflight}`,
-          recovery: '先运行 agent-plugkit build，再重试安装。',
+          recovery: '按上面的原因处理后重试。',
         };
       }
       return {

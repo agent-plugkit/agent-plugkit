@@ -15,7 +15,7 @@ const paths = execFileSync(
   .split('\0')
   .filter(Boolean);
 const findings = [];
-const allowedLocalPathFixtures = new Set(['packages/cli/scripts/test-install-repo.ts']);
+const allowedLocalPathFixtures = new Set(['packages/cli/scripts/test-install.ts']);
 
 for (const path of paths) {
   const absolute = join(root, path);

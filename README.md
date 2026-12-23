@@ -1,22 +1,22 @@
 # Agent Plugkit
 
-Agent Plugkit 是用于开发和发布 `agent-plugkit` CLI 的仓库。
+用标准的 [Agent Plugins](https://agent-plugins.org/specification) 写一次插件，发布成 Claude Code、Codex、
+Cursor、Grok、GitHub Copilot、VS Code 和 DSH 都能安装的市场。
 
-## 工作区
+本仓库开发并发布 `agent-plugkit` CLI：
 
-- [`packages/cli`](packages/cli/)：公开发布的 `agent-plugkit` npm CLI 包。
-- [`docs`](docs/)：当前产品、架构、ADR、质量和发布文档。
+- [`packages/cli`](packages/cli/)：npm 包 `agent-plugkit`。用法见它的 [README](packages/cli/README.md)。
+- [`docs`](docs/)：产品、架构、ADR、质量和发布文档。先读[架构概览](docs/architecture/overview.md)。
 
-官方插件市场独立维护在 [`agent-plugkit/plugkit-marketplace`](https://github.com/agent-plugkit/plugkit-marketplace)。
+## 使用官方插件
 
-一条命令注册官方 Marketplace 并安装插件（需要 Node.js 20+ 与对应 agent 的 CLI）：
+官方插件在独立仓库 [`agent-plugkit/plugkit-marketplace`](https://github.com/agent-plugkit/plugkit-marketplace)。
+一条命令注册市场并安装插件，需要 Node.js 20 或更新版本，以及对应客户端的 CLI：
 
 ```bash
-npx agent-plugkit install-repo agent-plugkit/plugkit-marketplace --agent claude --plugin musekit
-npx agent-plugkit install-repo agent-plugkit/plugkit-marketplace --agent codex --plugin musekit
+npx agent-plugkit install agent-plugkit/plugkit-marketplace --agent claude --plugin musekit
+npx agent-plugkit install agent-plugkit/plugkit-marketplace --agent codex --plugin musekit
 ```
-
-各客户端的完整安装与 Musekit 运行依赖见 Marketplace 的 README。
 
 ## 开发
 
@@ -32,9 +32,5 @@ npm run check:public
 
 ```bash
 npm run agent-plugkit -- --help
-npm run agent-plugkit -- --root /path/to/marketplace validate --all
-npm run agent-plugkit -- install-repo agent-plugkit/plugkit-marketplace --agent vscode
+npm run agent-plugkit -- --root /path/to/marketplace validate
 ```
-
-CLI 的完整使用说明见 [`packages/cli/README.md`](packages/cli/README.md)。项目架构见
-[`docs/architecture/overview.md`](docs/architecture/overview.md)。

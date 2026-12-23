@@ -1,6 +1,7 @@
 # ADR-0002：CLI 与官方 Marketplace 使用独立仓库
 
-状态：accepted（2026-08-16）
+状态：accepted（2026-08-16）。命令和文件名以 [ADR-0005](0005-agent-plugins-as-source.md) 为准：`init-repo` 现在是
+`init`，`release-local` 已删除。
 
 ## 背景
 

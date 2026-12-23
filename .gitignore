@@ -8,5 +8,4 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 tsconfig.tsbuildinfo
-/packages/cli/src/generated/
 .DS_Store

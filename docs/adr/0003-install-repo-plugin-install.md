@@ -1,6 +1,6 @@
 # ADR-0003：`install-repo --plugin` 通过客户端 CLI 安装插件
 
-状态：accepted（2026-10-11）
+状态：accepted（2026-10-11）。`install-repo` 自 0.2.0 起改名为 `install`，行为不变；仓库维护用的 `add` 已删除。
 
 ## 背景
 

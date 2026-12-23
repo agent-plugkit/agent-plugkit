@@ -1,154 +1,176 @@
 # 架构概览
 
-状态：active（2026-10-21 更新，按当前代码事实描述）
+状态：active（2026-12-23 更新，按当前代码描述）
 
-## Monorepo 形态
+`agent-plugkit` 读取标准的 [Agent Plugins](https://agent-plugins.org/specification) 插件，补齐各客户端还不支持的
+部分，并生成各客户端的市场索引。为什么这样设计见 [ADR-0005](../adr/0005-agent-plugins-as-source.md)。
 
-仓库使用 npm workspaces 隔离公开 CLI 包与根编排器：
+## 仓库
 
 ```text
-package.json                 private 根编排器，不发布
-packages/cli/                公开 npm 包 agent-plugkit
-docs/                         当前产品、架构、质量和发布事实
-scripts/                      仓库级公开内容检查
+package.json       私有的 workspaces 编排器，不发布
+packages/cli/      公开的 npm 包 agent-plugkit：源码、测试、随包资源
+docs/              产品、架构、质量和发布事实
+scripts/           公开内容检查
 ```
 
-- `packages/cli` 拥有 TypeScript 源码、测试、构建脚本、依赖和 npm 发布内容。
-- 根包只统一安装、构建、测试、公开内容检查和 pack 命令，不含运行时代码，也因 `private: true` 不可误发布。
-- 官方内容仓库独立位于 [`agent-plugkit/plugkit-marketplace`](https://github.com/agent-plugkit/plugkit-marketplace)，不参与本仓库安装或构建。
-- 未经当前产品需求证明，不预建新的 workspace 或共享 core 包。
+官方插件市场在独立仓库 [`agent-plugkit/plugkit-marketplace`](https://github.com/agent-plugkit/plugkit-marketplace)，
+不参与本仓库的安装和构建。出现第二个真实消费者之前，不预建新的 workspace 或共享包。
 
 ## 公开契约
 
-1. **CLI**：`agent-plugkit init-repo | init | add | import-skill | validate | build | index | release-local | install-repo`。仓库维护命令可使用全局 `--root <dir>`；`install-repo` 直接接收独立来源。
-2. **配置 schema**：任意 marketplace root 下的 `marketplace.yaml` 与 `plugins/*/plugin.yaml`；类型与 Ajv schema 在 `packages/cli/src/schema/plugin-yaml.ts` 同源维护。`plugin.yaml.platform.dsh` 是 DSH 分发专属声明，不进入 Agent Plugins portable manifest。
-3. **插件生成物**：Agent Plugins 1.0 根 `plugin.json`、条件性根 `mcp.json`，Claude/Codex/MCP/Hook/LSP 原生文件，以及声明 `platform.dsh` 时生成的 DSH `package.json`、`cordis.patch.yml`、`lib/skill-provider.js` 与 `lib/skill-manifest.json`。
-4. **Marketplace 生成物**：marketplace root 下的 `.github/plugin/marketplace.json`、`.cursor-plugin/marketplace.json`、`.claude-plugin/marketplace.json`、`.agents/plugins/marketplace.json`、`.grok-plugin/marketplace.json`、`marketplace.json`、`plugins/CATALOG.md`，以及带 `platform.dsh.release` 插件时的 `dsh-market.json`。
+1. **命令行**：`init`、`new`、`validate`、`build`、`update`、`install`，全局选项 `--root`，以及退出码。
+2. **配置**：`marketplace.yaml` 和扩展目录 `io.github.agent-plugkit/`（含 `dsh.json`、hook 的 `timeout` 和
+   `statusMessage`）。插件的其余部分由 Agent Plugins 规范定义。
+3. **生成物**：`generated/`、五个客户端的 `marketplace.json`、`dsh-market.json`。
 
-包在 monorepo 内的位置不是终端用户接口；npm 包名、bin、CLI 行为、schema 和生成物格式继续受兼容性约束。内部 TypeScript 函数仍不是公共 Node library API，见 [ADR-0001](../adr/0001-cli-only-public-contract.md)。
+内部的 TypeScript 函数不是公开 API，见 [ADR-0001](../adr/0001-cli-only-public-contract.md)。
 
-## CLI 内部分层
+## 分层
 
 ```text
 packages/cli/
 ├── src/
-│   ├── cli.ts                 commander、help、错误到退出码
-│   ├── commands/              CLI 编排与终端呈现
-│   ├── application/           workspace/plugin 事务、health、生成、发布与注册编排
-│   ├── infrastructure/        授权路径、进程执行、用户配置原子提交与回滚
-│   ├── adapters/              portable、原生 manifest、客户端 index、DSH bundle/index 与注册策略
-│   ├── schema/                plugin.yaml 类型与 Ajv schema
-│   ├── utils/                 marketplace 定位、读取与 frontmatter
-│   └── generated/             构建期生成，不入库
-├── scripts/                   生成、CLI E2E、npm 包边界回归与协议 fixture
-└── dist/                      CLI 编译和 npm package 内容
+│   ├── cli.ts              参数、帮助、错误到退出码
+│   ├── commands/           每个命令一个 run*，拥有终端输出
+│   ├── application/        读取和校验、外部来源、组装生成物、注册编排
+│   ├── adapters/           客户端差异表、适配包、索引、DSH、注册方式
+│   ├── infrastructure/     Git、文件树、路径防护、子进程、VS Code 设置
+│   ├── schema/             marketplace.yaml 和扩展目录的结构，官方 Schema 的加载
+│   └── core/、utils/       错误类型、资源定位、frontmatter、文本清理
+├── resources/              原样随包发布：官方 Schema、运行时、内置的 plugkit 插件
+└── scripts/                测试
 ```
 
-依赖方向保持 `cli → commands → application → adapters/schema/infrastructure`。commander 与 `process.exit` 不得离开 `cli.ts`；adapter、schema、infrastructure 和 utils 不拥有 chalk/console 呈现。
+- commander 和 `process.exit` 只在 `cli.ts`；chalk 和 console 只在 `cli.ts` 与 `commands/`。
+- 生成适配包和索引的适配器是纯函数：输入 `application/load-plugin.ts` 的插件模型，输出内存中的文件树。适配器只从
+  `application/` 导入类型，需要它的功能时由命令层传入。
+- 插件内容和生成物的磁盘访问集中在 `infrastructure/`：`source-files.ts` 把插件的源文件读成文件树，`file-tree.ts` 比对和
+  写盘。构建时调用 Git 都经过 `git.ts`，它清掉 Git hook 传来的仓库变量，也不采信插件目录里的仓库配置。这一层之外的写盘
+  只有三处：`load-marketplace.ts` 修改 `marketplace.yaml`，`resolve-source.ts` 管理外部仓库的缓存，`init` 和 `new` 新建文件。
+- `resources/` 与编译结果的相对位置在源码和 npm 包里相同，统一由 `core/resources.ts` 定位。
 
-## Marketplace 数据流
+## 构建
 
 ```text
-external marketplace.yaml + plugins/*/plugin.yaml + component files
-                                      │
-                                      ▼
-                 packages/cli: parse / authorize / health scan
-                                      │
-                           build / index / validate
-                                      │
-                                      ▼
-          plugins/* generated files + marketplace client indexes
-                                      │
-                               release-local
-                                      ▼
-                          dist/release + archive
+marketplace.yaml
+      │ load-marketplace
+      ▼
+每个插件：resolve-source      本地目录，或按地址和提交缓存的裸仓库
+      │ source-files          本地以 Git 的清单为准；外部直接读对象库，不检出
+      ▼
+load-plugin                   按官方 Schema 和规范校验，得到插件模型
+      │ compose
+      ├─ packages + overlay   适配包 → generated/<client>/<plugin>/
+      ├─ indexes              各客户端的 marketplace.json
+      └─ dsh                  bundle → generated/dsh/<plugin>/，索引 → dsh-market.json
+      ▼
+内存中的文件树                validate 只报告；build --check 比对；build 写盘
 ```
 
-CLI 的 `--root` 接受任意外部 marketplace 目录；测试使用临时 fixture，不依赖官方内容仓库。
+每个客户端要么直接引用源包，要么引用 `generated/` 里的一份。源包自带它的原生清单时直接引用，Codex 和 Copilot 例外，它们
+以标准清单为准。`adapters/targets.ts` 记录客户端认识的标准版本、原生文件的位置、hook 事件的对应关系和做不到的部分；新的差异
+加在这张表里。市场索引不属于标准，各家的格式和能表达的来源写在 `adapters/indexes.ts`。
 
-## Marketplace 注册数据流
+适配包的内容依次是：源包里与客户端无关的文件、客户端的原生清单和配置、扩展目录里该客户端的内容。标准清单和
+其他客户端的配置不会留在里面，否则 Cursor 这类会读多种文件的客户端会把同一份配置加载两次。Codex 在叠加之后再降到
+1.0.0，作者写在 `codex/` 里的清单也按同样的规则处理。
+
+## 运行时
+
+适配包用到 hooks 或需要补齐的 stdio MCP 时，扩展目录里带两个文件：
+
+- `runtime.mjs`：来自 `resources/runtime/`，单文件、零依赖，支持 Node.js 18 以上；
+- `runtime.json`：客户端、市场和插件的名字，以及原始的 hooks 和 MCP 声明。
+
+客户端的配置只负责启动它：
+
+- `hook <event> <index>` 把客户端的输入转成标准输入，启动 handler，校验输出，再转成客户端的格式。规范要求推断不准时
+  省略 `tool_profile`，所以拿不到确切结果的工具调用不带它。
+- `mcp <server>` 展开占位符，设置工作目录和环境变量，再把标准输入输出直接交给服务器进程。
+
+handler 退出就算结束，它的输出由运行时转发。handler 留下的后台进程因此占不住客户端的管道，否则客户端会一直等到超时，
+丢掉已经给出的拒绝。
+
+数据目录优先用客户端提供的；客户端不提供时用 `${XDG_DATA_HOME:-~/.local/share}/agent-plugkit/<client>/<marketplace>/<plugin>`，
+Windows 上是 `%LOCALAPPDATA%`。
+
+## 注册与安装
 
 ```text
-existing local directory | owner/repo | HTTPS/SSH Git URL
-                             │
-                    normalize + security preflight
-                             │
-               data-driven client adapter registry
-             ┌───────────────┼────────────────┐
-             ▼               ▼                ▼
- Claude/Codex/Grok/Copilot  VS Code JSONC   Cursor task
- executable + argv          atomic user write  manual only
-             └───────────────┼────────────────┘
-                             ▼
-               per-target result + aggregate exit code
+本地目录 | owner/repo | HTTPS、SSH Git 地址
+                 │
+           归一化与安全检查
+                 │
+           各客户端的注册方式
+     ┌───────────┼───────────┬──────────┐
+     ▼           ▼           ▼          ▼
+ 原生命令     VS Code 设置   手工步骤   无注册步骤
+ Claude、Codex             Cursor     DSH
+ Grok、Copilot
+     └───────────┼───────────┴──────────┘
+                 ▼
+      逐个客户端的结果与汇总退出码
 ```
 
-`application/marketplace-registration.ts` 只拥有来源归一化、目标顺序、结果聚合和退出码；DSH 进入 `install-repo` 目标表，但注册阶段显式报告没有市场注册 CLI；只有传入 `--plugin` 时才调用 DSH 文档化的 `dsh plugin --profile <name> add <bundle>`。
-executable、能力探测、argv、本地索引与恢复文案由 `adapters/marketplace-registration.ts` 拥有。
-外部调用经 `infrastructure/process-runner.ts` 以 `shell: false` 异步逐个执行；命令级 AbortController
-协调真实 SIGINT、当前子进程取消和剩余目标汇总；忽略 SIGINT 的子进程会被有界升级终止。
-VS Code 用户配置只接受安全绝对用户路径，使用独立的 revision-aware JSONC 原子提交，不复用
-假定仓库内已存在 canonical 文档的 Marketplace 事务。该提交是纯 Node 最佳努力事务：snapshot、
-guard descriptor 与提交后校验覆盖已定义冲突，但 Node rename 不提供文件 revision CAS；不协作的
-新 inode 在候选提交或 guard 恢复的最后观察点后换入时，仍可能被相应无条件 rename 覆盖；这一
-例外类由 [`TD-001`](../quality/technical-debt.md#td-001-vs-code-原子新-inode-并发替换窗口) 明确接受和跟踪。
+`application/marketplace-registration.ts` 只管来源归一化、顺序、汇总和退出码。可执行文件、参数、能力探测、本地索引
+位置和恢复提示都在 `adapters/marketplace-registration.ts`。子进程经 `infrastructure/process-runner.ts` 以
+`shell: false` 逐个运行；收到 SIGINT 时取消当前子进程并汇总剩余目标，不理会 SIGINT 的子进程会被限时终止。
 
-## DSH 分发数据流
+DSH 没有注册市场的命令。传入 `--plugin` 时执行 `dsh plugin --profile <name> add <bundle>`。浏览市场由 DSH 读取
+`dsh-market.json`。DSH 的 bundle 在宿主进程内运行，所以只安装用户点名的插件，并且：
 
-```text
-plugin.yaml.platform.dsh
-        │
-        ├─ build ──► plugins/<name>/package.json
-        │            plugins/<name>/cordis.patch.yml
-        │            plugins/<name>/lib/skill-provider.js + skill-manifest.json
-        │
-        └─ index ──► dsh-market.json (format 1, npm/Git pinned sources)
-
-install-repo --agent dsh --plugin ──► dsh plugin --profile <name> add <bundle>
-Git 市场浏览 ───────────────────────► DSH Discover (读取 dsh-market.json)
-```
-
-`build` 不要求 `release`；只有 `release` 完整的插件才进入 `dsh-market.json`。`index` 在生成
-market 条目前验证完整 bundle 与当前声明及技能元数据一致，并把验证过的产物和源文件 revision
-纳入索引提交预条件。技能 frontmatter 的构建输入记录实际读取字节，发生并发编辑时拒绝提交。
-生成的 skill candidate 使用 DSH bundled rank `600`；MCP endpoint 保留合法 query 参数。
-自定义 patch 只能覆盖此前生成的同一路径，不能覆盖源文件或其他平台产物。迁移或退出 DSH 时，
-按此前生成的 `package.json` 记录清理旧 patch，支持 `config/dsh.yml` 等安全自定义路径。
-本地安装预检的 package、patch、skill provider 和 manifest 均经过 `authorized-path`，拒绝文件或父目录中的符号链接。
+- 本地来源由 `application/dsh-bundle.ts` 重新组装点名的 bundle，与磁盘上的不一致就拒绝，多出被 `.gitignore` 忽略的文件也算。
+  插件来自别的仓库时按锁定的提交取回再比对，取不到同样拒绝。
+- Git 来源锁定到提交，由 DSH 自己取回。
 
 ## 关键不变量
 
-- **单一事实源**：平台产物从 marketplace root 内的 `plugin.yaml` 与插件内容重新推导，不手改生成物。
-- **CLI 内置资源**：`packages/cli/resources/plugkit/` 是 `init-repo` 脚手架内容的唯一源；构建时编译进 `src/generated`，发布后的 CLI 自包含。
-- **portable 与分发分层**：Agent Plugins 只标准化 Skills/MCP 包；客户端 index、安装、更新、信任和权限仍属于分发 adapter。DSH 的 bundle/index 是分发 adapter，不写入 portable manifest。
-- **插件安装需显式请求**：`install-repo` 默认只注册已就绪 Marketplace；仅在传入 `--plugin` 时，于该目标注册完成后通过客户端自身 CLI 安装插件（Claude Code `plugin install`、Codex `plugin add`），Marketplace 名称从 `plugin marketplace list --json` 按来源匹配得出，不按名称猜测。无文档化安装命令的目标返回需手动。它不构建或修改来源，也不安装缺失客户端（见 ADR-0003）。
-- **DSH 是能力不同的 install-repo target**：DSH 没有市场注册 CLI，未传 `--plugin` 时返回 `[需手动]`；传入 `--plugin` 时明确报告无注册步骤，并对本地、已 build 的 marketplace 执行 `dsh plugin --profile <name> add <bundle>`，对 Git 来源要求显式 `--plugin` 并安装 commit-pinned `git+...#sha&path:/...`。Git 浏览通过 `dsh-market.json` 交给 DSH Discover。DSH bundle 在 Host 进程内运行，安装必须显式、逐插件报告，不静默执行。
-- **DSH 产物边界**：`platform.dsh` 只为 Skills/MCP 生成 bundle；hooks/LSP 在 DSH 0.2.1-rc.2 没有声明式等价物，不能静默丢弃；`sse` MCP 与 bundle 相对 `cwd`/command 直接拒绝生成。`dsh-market.json` 只收录带 `release` 的插件，npm 与 Git 精确 source 都由 `plugin.yaml` 派生。
-- **原生注册 list 预检**：Claude / Codex / Grok / Copilot 在 `plugin marketplace add` 前统一执行 `plugin marketplace list --json`，按来源 path/URL/repo 匹配已注册项后跳过 add；list 不可用或不匹配时再 add，并以共享的 already-registered 文案作为兜底。匹配不按 marketplace 名称，避免同名覆盖误判。
-- **本地来源只读**：VS Code 用户配置路径与本地 Marketplace 相等、位于其内或经现有 symlink 指回来源时，在配置提交前失败。
-- **终端安全预检**：来源原值、百分号解码值、解析候选路径与真实路径中的 C0/C1/DEL 在呈现或客户端调用前统一拒绝；Git shorthand 的点路径段不作为远端仓库接受。
-- **路径段语义**：本地存在性检查保留用户输入的中间段，只有确认整条路径可访问后才生成 realpath。
-- **客户端差异归 adapter**：原生 executable/argv、本地索引、VS Code 配置和 Cursor 手工边界不得进入共享聚合策略。
-- **用户配置事务**：VS Code 写入保留 JSONC 与无关设置；相对配置根、非法 UTF-8、注释无法安全保留、malformed、可检测的 revision/guard 冲突或原子替换失败时不覆盖目标文件；失败候选会清理，清理受外部权限阻断时显式给出恢复路径。它不宣称文件系统级 CAS，`TD-001` 是唯一已接受并发例外类，并同时覆盖候选提交与 guard 恢复的无条件 rename 窗口。
-- **部分结果不回滚**：目标按固定顺序执行；非中断失败继续，最终以 `0/1/2/130` 和逐目标文字状态表达结果。
-- **客户端镜像优先级**：每个 marketplace root 的 `marketplace.json` 与 `.github/plugin/marketplace.json` 同字节；Codex index 只在 `.agents/plugins/marketplace.json`；Grok Build index 只在 `.grok-plugin/marketplace.json`。
-- **路径安全和事务**：声明路径、导入源与生成目标通过 `authorized-path`；创建、生成和 release 使用 revision/fingerprint、锁、staging、原子替换与有界回滚。
-- **输出隔离**：CLI 编译只写 `packages/cli/dist`；临时 marketplace 的 `release-local` 制品不得进入 CLI npm 包。
-- **发布生命周期**：`packages/cli` 的 `prepack` 总是先执行 workspace build；正常 `npm pack` / `npm publish` 不得依赖已有 `dist`，也不能成功产生缺少可执行 bin 的包。
-- **Marketplace cwd**：外部 marketplace 的 npm scripts 在自身 cwd 运行并让 CLI 默认发现 marketplace root；不得把 `--root .` 交给会按外层 `INIT_CWD` 解释相对路径的入口。
-- **根目录不是 marketplace**：根没有 `marketplace.yaml`、插件目录或客户端 discovery manifest；官方 marketplace 使用独立仓库地址。
-- **无预设共享层**：只有出现第二个真实消费者后，才根据稳定接口决定是否抽共享包。
+构建：
 
-## 测试、CI 与发布入口
+- **源包是唯一来源**：生成物都能重新推导，不手工修改。
+- **结果可重复**：同一份内容在任何机器上生成相同的文件。文件清单取自 Git；可执行位取 Git 会记录的值，`core.fileMode` 为
+  false 时（例如 Windows）看索引，否则看磁盘；外部插件按 `sha` 取得；生成物里没有时间和本机路径。`build --check` 不计较
+  换行，因为 Git 检出时可能转换。
+- **有错误就不写盘**：先在内存里组装全部结果，任何插件有错误都不写入。
+- **生成位置完全归工具所有**：多出来的文件会被清除，被 `.gitignore` 忽略的除外。`generated/` 带有标记，没有标记却有别的文件
+  时拒绝接管。
+- **路径不越界**：`marketplace.yaml` 里的本地来源和每个生成位置都经 `authorized-path.ts` 检查，越出仓库或经过符号链接时拒绝。
+  插件声明的路径只在内存的文件树里查找，不会打开磁盘上的文件。
+- **外部仓库不可信**：只读取锁定提交里的对象，不检出，所以其中的配置、过滤器和符号链接不会在本机起作用。缓存按地址区分，
+  换一个地址就要重新拉取，不能借走别的仓库里的私有内容。
+- **不静默丢弃**：客户端做不到的部分，以及它不接受而改掉或略去的清单字段，由 `validate` 列出；DSH 无法运行的 MCP 直接报错。
+- **hook 失败不拦截**：运行时失败时以 1 退出。退出码 2 在各客户端都表示拦截，不能使用。
+- **市场信息不进标准清单**：分类、来源、面向的客户端都属于 `marketplace.yaml`。
 
-- `npm run build`：生成内置 plugkit 内容并编译 `packages/cli`。
-- `npm test`：CLI E2E、fake-client 注册、DSH bundle/index/install-repo DSH target、临时 VS Code JSONC、真实临时 marketplace release 和 CLI pack 边界回归。
-- `npm run pack:cli`：先由 `prepack` 从无 `dist` 状态重建 CLI，再审查 `agent-plugkit` workspace 的实际 npm 发布清单。
-- `npm run check:public`：阻止内部计划、候选取证、旧仓库耦合、本机路径和凭据形态内容进入公开树。
-- CI 在 Node 20/22 上执行公开内容检查、构建、测试和 CLI pack dry run。
+注册与安装：
 
-这些质量门只使用 fake client 与临时用户配置，不表示 Git push、npm publish、真实客户端注册、插件安装或上架已发生。
+- **安装需要点名**：默认只注册市场；传入 `--plugin` 才通过客户端自己的命令安装。没有公开安装命令的客户端报告需手动，
+  不写它们的私有缓存（见 [ADR-0003](../adr/0003-install-repo-plugin-install.md)）。
+- **来源按内容识别**：注册前先列出已有市场，来源相同就跳过；安装时也按来源找市场名，不按名字猜。本地来源只比较真实路径；
+  Git 地址忽略协议和主机的大小写，保留路径大小写；GitHub 的简写、HTTPS 和 SSH 视为相同。
+- **本地来源只读**：VS Code 的设置文件与来源相同、在来源之内，或经符号链接指回来源时，写入前就失败。
+- **先检查再呈现**：来源的原值、解码后的值和真实路径里有控制字符时直接拒绝，不输出到终端，也不交给客户端。
+- **VS Code 设置是尽力而为的事务**：保留注释和无关设置，检测到冲突就停止。Node 没有带条件的 rename，仍有一个很窄的
+  覆盖窗口，由 [TD-001](../quality/technical-debt.md#td-001vs-code-原子新-inode-并发替换窗口) 跟踪。
+- **部分完成不回滚**：一个客户端失败不影响后面的，最终以 `0`、`1`、`2`、`130` 表达结果。
 
-## 已知演进边界
+仓库：
 
-命令层编排与呈现分离、adapter 对称化和测试分层仍是可维护性方向；`packages/cli` 内部模块不因此成为已承诺的共享 API。
+- **根目录不是市场**：根目录没有 `marketplace.yaml`、插件或客户端索引。
+- **发布包自包含**：`prepack` 总是重新构建，发布不依赖已有的 `dist`。
+
+## 测试与质量门
+
+| 命令 | 覆盖 |
+| --- | --- |
+| `npm run test:runtime` | 生成适配包并按各客户端的方式执行 hooks 和 MCP，输入取自真实客户端 |
+| `npm run test:cli` | 在临时市场里运行真实命令，检查输出和生成的文件；装了 Claude Code、Codex、Grok 时用它们校验 |
+| `npm run test:install` | 用假的客户端和临时设置测试注册、安装和中断；装了 Grok 时实际注册一次 |
+| `npm run test:package` | 打包、核对文件清单，安装后走一遍流程 |
+| `npm run check:public` | 阻止内部计划、本机路径和凭据进入公开仓库 |
+
+`npm test` 依次运行前四项。CI 在 Linux 的 Node.js 20 和 22 上运行全部检查，在 18 上只运行运行时测试，在 Windows 上运行
+运行时和 CLI 测试。Windows 上 Codex 和 Cursor 的 hook 命令按它们的方式交给 PowerShell 执行，7 和系统自带的 5.1 都测。
+
+测试通过不代表已经推送、发布，或在所有客户端里实际运行过。

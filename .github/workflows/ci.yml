@@ -33,3 +33,40 @@ jobs:
 
       - name: CLI pack dry run
         run: npm run pack:cli
+
+  # CLI 要求 Node.js 20，但适配包里的运行时在使用者的机器上执行，承诺兼容 18。
+  runtime-node-18:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Test runtime
+        run: npm run test:runtime
+
+  # 构建和打包脚本用到 rm、chmod，只在 Linux 上跑；这里验证运行时和 CLI 本身。
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Test runtime
+        run: npm run test:runtime
+
+      - name: Test CLI
+        run: npm run test:cli

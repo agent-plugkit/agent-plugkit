@@ -103,15 +103,20 @@ export function resolveAuthorizedPath(
     let cursor = authorization.canonicalPath;
     for (const segment of rel === '' ? [] : rel.split(sep)) {
       cursor = resolve(cursor, segment);
-      if (!existsSync(cursor)) {
+      // lstat 不跟随链接，指向不存在目标的链接也能发现。
+      const stat = lstatSync(cursor, { throwIfNoEntry: false });
+      if (!stat) {
         break;
       }
-      if (lstatSync(cursor).isSymbolicLink()) {
+      if (stat.isSymbolicLink()) {
         throw new AuthorizedPathError(
           'UNSAFE_SYMLINK',
           '路径不能穿过符号链接',
           configuredPath,
         );
+      }
+      if (!stat.isDirectory()) {
+        break; // 文件之下没有别的路径，继续 lstat 会报 ENOTDIR
       }
     }
 

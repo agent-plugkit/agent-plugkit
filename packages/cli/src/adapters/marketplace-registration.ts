@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type {
   AgentTargetId,
+  FindDshBundles,
   MarketplaceRegistrationSource,
   PluginInstallResult,
   RegistrationInvocation,
@@ -33,6 +34,8 @@ export interface MarketplaceRegistrationRuntime {
   readonly dshProfile?: string;
   readonly dshCommit?: string;
   readonly dshPath?: string;
+  /** Checking a local bundle means composing it again, which belongs to the build. */
+  readonly findDshBundles?: FindDshBundles;
   readonly inspectVscode?: (
     runner: ProcessRunner,
     signal?: AbortSignal,
@@ -134,8 +137,22 @@ export function normalizeMarketplaceSourceKey(value: string): string {
       return `local:${resolve(trimmed)}`;
     }
   }
-  const withoutGit = trimmed.replace(/\.git$/i, '').replace(/\/$/, '');
-  return `other:${withoutGit.toLowerCase()}`;
+  // Only the protocol and hostname are case-insensitive on ordinary Git hosts.
+  // Repository paths and SSH usernames may identify distinct sources by case.
+  const withoutGit = (path: string): string => path.replace(/\/$/, '').replace(/\.git$/i, '');
+  try {
+    const url = new URL(trimmed);
+    url.protocol = url.protocol.toLowerCase();
+    url.hostname = url.hostname.toLowerCase();
+    url.pathname = withoutGit(url.pathname);
+    return `other:${url.href}`;
+  } catch {
+    const scp = trimmed.match(/^([^@/]+@)([^:/]+):(.+)$/);
+    if (scp) {
+      return `other:${scp[1]}${scp[2].toLowerCase()}:${withoutGit(scp[3])}`;
+    }
+    return `other:${withoutGit(trimmed)}`;
+  }
 }
 
 function collectMarketplaceSourceCandidates(
@@ -171,15 +188,16 @@ function collectMarketplaceSourceCandidates(
 }
 
 function wantedSourceKeys(source: MarketplaceRegistrationSource): Set<string> {
-  const wanted = new Set(
+  // Application normalization already resolved relative paths against INIT_CWD
+  // (or its explicit baseDir). Reinterpreting input here loses that identity.
+  if (source.kind === 'local') {
+    return new Set([normalizeMarketplaceSourceKey(source.localPath)]);
+  }
+  return new Set(
     [source.clientValue, source.displayValue, source.input]
       .map((value) => normalizeMarketplaceSourceKey(value))
       .filter((value) => value.length > 0),
   );
-  if (source.kind === 'local') {
-    wanted.add(normalizeMarketplaceSourceKey(source.localPath));
-  }
-  return wanted;
 }
 
 function candidatesMatch(candidates: readonly string[], wanted: ReadonlySet<string>): boolean {
@@ -292,7 +310,7 @@ function failedLocalInspection(
     label,
     status: 'failed',
     message,
-    recovery: '先在来源 Marketplace 中运行 build/index/validate，再重新注册。',
+    recovery: '先在来源 Marketplace 中运行 agent-plugkit build，再重新注册。',
   };
 }
 
@@ -703,7 +721,7 @@ const copilotAdapter = nativeAdapter({
   id: 'copilot',
   label: 'GitHub Copilot',
   executable: 'copilot',
-  localIndexCandidates: ['marketplace.json', '.github/plugin/marketplace.json'],
+  localIndexCandidates: ['.github/plugin/marketplace.json'],
   missingRecovery: '安装或升级 GitHub Copilot CLI，确认 plugin marketplace add 可用后重试。',
 });
 
@@ -711,10 +729,7 @@ const vscodeAdapter: MarketplaceRegistrationAdapter = {
   id: 'vscode',
   label: 'VS Code',
   async inspect(source, runtime): Promise<TargetInspection> {
-    const localFailure = localIndexFailure(source, [
-      'marketplace.json',
-      '.github/plugin/marketplace.json',
-    ]);
+    const localFailure = localIndexFailure(source, ['.github/plugin/marketplace.json']);
     if (localFailure) {
       return failedLocalInspection('vscode', 'VS Code', localFailure);
     }
@@ -758,10 +773,7 @@ const vscodeAdapter: MarketplaceRegistrationAdapter = {
     };
   },
   async execute(source, inspection, runtime): Promise<TargetRegistrationResult> {
-    const localFailure = localIndexFailure(source, [
-      'marketplace.json',
-      '.github/plugin/marketplace.json',
-    ]);
+    const localFailure = localIndexFailure(source, ['.github/plugin/marketplace.json']);
     if (localFailure) {
       return resultFromInspection(failedLocalInspection('vscode', 'VS Code', localFailure));
     }
@@ -841,6 +853,7 @@ const dshAdapter: MarketplaceRegistrationAdapter = {
       profile: runtime?.dshProfile ?? 'web',
       ...(runtime?.dshCommit === undefined ? {} : { commit: runtime.dshCommit }),
       ...(runtime?.dshPath === undefined ? {} : { path: runtime.dshPath }),
+      ...(runtime?.findDshBundles === undefined ? {} : { findBundles: runtime.findDshBundles }),
       runner: runnerFor(runtime),
       ...(runtime?.signal === undefined ? {} : { signal: runtime.signal }),
     });
@@ -873,6 +886,7 @@ const dshAdapter: MarketplaceRegistrationAdapter = {
       profile: runtime?.dshProfile ?? 'web',
       ...(runtime?.dshCommit === undefined ? {} : { commit: runtime.dshCommit }),
       ...(runtime?.dshPath === undefined ? {} : { path: runtime.dshPath }),
+      ...(runtime?.findDshBundles === undefined ? {} : { findBundles: runtime.findDshBundles }),
       runner: runnerFor(runtime),
       ...(runtime?.signal === undefined ? {} : { signal: runtime.signal }),
       ...(onInvocation === undefined ? {} : { onInvocation }),

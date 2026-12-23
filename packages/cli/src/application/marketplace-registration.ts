@@ -389,8 +389,8 @@ export async function executeMarketplaceRegistration(
   };
 }
 
-/** Same rule as plugin.yaml `name`; the marketplace part is resolved from the client. */
-const PLUGIN_NAME = /^(?!.*--)[a-z0-9][a-z0-9-]*[a-z0-9]$/;
+/** Same rule as plugin.json `name`; the marketplace part is resolved from the client. */
+const PLUGIN_NAME = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]{0,62}[a-z0-9])?$/;
 
 export function normalizePluginNames(values: readonly string[]): string[] {
   const plugins: string[] = [];
@@ -398,7 +398,7 @@ export function normalizePluginNames(values: readonly string[]): string[] {
     assertNoTerminalControlCharacters(value, '插件名');
     if (!PLUGIN_NAME.test(value)) {
       throw new CommandError(
-        `插件名无效: ${value}。只传插件名（小写字母、数字与连字符，例如 musekit），不要附带 @marketplace。`,
+        `插件名无效: ${value}。只传插件名（小写字母、数字、连字符与点，例如 musekit），不要附带 @marketplace。`,
       );
     }
     if (!plugins.includes(value)) {
