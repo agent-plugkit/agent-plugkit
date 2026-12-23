@@ -54,6 +54,10 @@ jobs:
   # 构建和打包脚本用到 rm、chmod，只在 Linux 上跑；这里验证运行时和 CLI 本身。
   windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [runtime, cli]
     steps:
       - uses: actions/checkout@v4
 
@@ -65,8 +69,5 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Test runtime
-        run: npm run test:runtime
-
-      - name: Test CLI
-        run: npm run test:cli
+      - name: Test
+        run: npm run test:${{ matrix.suite }}

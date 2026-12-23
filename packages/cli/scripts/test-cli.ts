@@ -821,7 +821,8 @@ test('build 可重复，--check 发现漂移，删掉的插件会清理干净', 
   git(space.root, 'update-index', '--chmod=+x', 'a/bin/run', 'b/bin/run');
 
   await space.ok('build');
-  if (!windows) assert.equal(statSync(space.path('generated/claude/a/bin/run')).mode & 0o111, 0o111);
+  if (windows) git(space.root, 'add', '--chmod=+x', '--', 'generated/*/bin/run'); // 不标记就每次都提醒
+  else assert.equal(statSync(space.path('generated/claude/a/bin/run')).mode & 0o111, 0o111);
   assert.equal(space.has('generated/claude/a/cache'), false, '被忽略的文件不进适配包');
   assert.equal(space.has('generated/claude/a/.gitignore'), false);
   assert.equal(await space.ok('build'), '✓ 构建完成，没有变化\n');
