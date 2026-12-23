@@ -1,6 +1,16 @@
 # ADR-0004：DSH 插件按 bundle + market index 双产物适配
 
-状态：accepted（2026-10-21）
+状态：accepted（2026-10-21），部分被 [ADR-0005](0005-agent-plugins-as-source.md) 取代。仍然有效的是：DSH 是
+分发适配、不进标准清单，生成 bundle 和 `format: 1` 索引两种产物，Skills 通过 provider 暴露，MCP 不能引用
+插件目录，以及统一从安装命令进入。已经改变的是：
+
+- `plugin.yaml` 的 `platform.dsh` 改为扩展目录里的 `io.github.agent-plugkit/dsh.json`。`category` 取自
+  `marketplace.yaml`，`keywords` 取自 `plugin.json`，`repository.directory` 自动推导，`bundle.patch` 固定。
+- bundle 生成在 `generated/dsh/<plugin>/`，源包里不再有生成文件，因此也不需要归属标记和旧产物清理规则。
+  从 Git 来源安装时，`--dsh-path` 的默认值随之改变。
+- `index` 并入 `build`，`install-repo` 改名为 `install`。
+- 索引里的图标改为内联的 data URL：索引可能从 Git 地址读取，相对路径会让整个索引被拒绝。
+- 核对基线是 DSH 0.3.0-rc.4。
 
 ## 背景
 

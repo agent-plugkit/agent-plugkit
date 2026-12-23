@@ -2,16 +2,15 @@
  * Markdown frontmatter 最小解析器
  *
  * 不为 frontmatter 解析引入 gray-matter 之类的额外第三方库。这里只解析 SKILL.md 的 `---`
- * YAML 头块，用现有 js-yaml 处理块内容。
+ * YAML 头块，用现有 yaml 库处理块内容。
  *
- * 与 utils/ 层其余文件一样：不引入 chalk/console，不抛业务错误。调用方（命令层）拥有文件路径
- * 上下文，应由它拼出面向用户的中文错误文案。
+ * 不抛业务错误，只返回失败原因：调用方知道是哪个文件，由它拼出面向用户的文案。
  *
  * 已知取舍：frontmatter 块内若使用 YAML 块标量（| 或 >）且块内容含独立的 `---` 行，会被
  * 提前当作闭合分隔符截断，退化为 invalid-yaml。这是刻意的最小实现，不做 YAML 流式扫描。
  */
 
-import yaml from 'js-yaml';
+import { parse } from 'yaml';
 
 export type FrontmatterFailure =
   | { kind: 'unterminated' }
@@ -52,7 +51,7 @@ export function parseFrontmatter(raw: string): FrontmatterResult {
 
   let parsed: unknown;
   try {
-    parsed = yaml.load(block);
+    parsed = parse(block);
   } catch (err) {
     return {
       ok: false,

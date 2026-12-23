@@ -1,47 +1,44 @@
 #!/usr/bin/env node
 
 /**
- * agent-plugkit CLI — AI agent plugin marketplace 工具
+ * agent-plugkit CLI — 把标准 Agent Plugins 插件发布成各客户端都能用的市场
  *
- * 命令：
- *   agent-plugkit init-repo [name] 创建新插件仓库
- *   agent-plugkit init <name>      创建新插件
- *   agent-plugkit add <type>       向已有插件追加组件
- *   agent-plugkit import-skill <source> [name]  导入已有 skill 目录，生成新插件
- *   agent-plugkit validate [name]  验证插件格式
- *   agent-plugkit build [name]     生成 portable、平台原生与 DSH 产物
- *   agent-plugkit index            生成 marketplace 索引
- *   agent-plugkit release-local    组装本地发布包
- *   agent-plugkit install-repo     注册已就绪的 marketplace 到客户端
+ *   agent-plugkit init [name]       新建市场
+ *   agent-plugkit new <name>        新建插件并登记到市场
+ *   agent-plugkit validate [path]   检查市场或单个插件
+ *   agent-plugkit build             生成各客户端的适配包和市场索引
+ *   agent-plugkit update [name]     更新外部插件锁定的提交
+ *   agent-plugkit install <source>  把市场注册到客户端，可同时安装插件
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import chalk from 'chalk';
 import { Command, type Option } from 'commander';
-import { runInitRepo } from './commands/init-repo.js';
-import { runInit } from './commands/init.js';
-import { runAdd } from './commands/add.js';
-import { runImportSkill } from './commands/import-skill.js';
-import { runValidate } from './commands/validate.js';
 import { runBuild } from './commands/build.js';
-import { runIndexGen } from './commands/index-gen.js';
-import { runReleaseLocal } from './commands/release-local.js';
-import { runInstallRepo } from './commands/install-repo.js';
+import { runInit } from './commands/init.js';
+import { runInstall } from './commands/install.js';
+import { runNew } from './commands/new.js';
+import { runUpdate } from './commands/update.js';
+import { runValidate } from './commands/validate.js';
 import { isCommandError } from './core/errors.js';
 
 const program = new Command();
 
-function rootOption(): string | undefined {
-  return program.opts<{ root?: string }>().root;
+/** 命令行里写的相对路径。通过 npm script 运行时，INIT_CWD 才是用户所在的目录。 */
+function fromCommandLine(path: string): string {
+  return resolve(process.env.INIT_CWD || process.cwd(), path);
+}
+
+/** 没有 --root 时从工作目录开始：npm script 的工作目录就是市场仓库，与用户在哪里执行无关。 */
+function rootOption(): string {
+  const { root } = program.opts<{ root?: string }>();
+  return root === undefined ? process.cwd() : fromCommandLine(root);
 }
 
 function readPackageVersion(): string {
-  const packagePath = join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
-  const raw = readFileSync(packagePath, 'utf-8');
-  const parsed = JSON.parse(raw) as { version?: string };
-  return parsed.version || '0.0.0';
+  const file = new URL('../package.json', import.meta.url);
+  return (JSON.parse(readFileSync(file, 'utf8')) as { version: string }).version;
 }
 
 const helpTitleMap: Record<string, string> = {
@@ -84,7 +81,7 @@ function formatOptionDescription(option: Option): string {
 
 program
   .name('agent-plugkit')
-  .description('管理 Agent Plugins 兼容的多客户端 AI agent plugin marketplace 仓库')
+  .description('把标准 Agent Plugins 插件发布成各客户端都能用的市场')
   .version(readPackageVersion(), '-V, --version', '显示版本号')
   .helpOption('-h, --help', '显示帮助')
   .addHelpCommand('help [command]', '显示指定命令的帮助')
@@ -92,73 +89,45 @@ program
     optionDescription: formatOptionDescription,
     styleTitle: (title) => helpTitleMap[title] || title,
   })
-  .option('--root <dir>', '插件仓库根目录；默认从当前目录向上查找 marketplace.yaml');
+  .option('--root <dir>', '从这个目录开始向上查找 marketplace.yaml；默认为当前目录');
 
 program
-  .command('init-repo [name]')
-  .description('创建新的 AI agent plugin marketplace 仓库')
-  .option('--organization <name>', 'marketplace 所属组织名称')
-  .option('--no-plugkit', '跳过初始化官方 plugkit 插件')
-  .action((name: string | undefined, options: { organization?: string; plugkit: boolean }) =>
-    runInitRepo(name, { ...options, root: rootOption() }),
-  );
-
-program
-  .command('init <name>')
-  .description('创建新插件骨架')
-  .option('-t, --type <type>', '插件类型: skill, mcp, lsp, hook', 'skill')
-  .action((name: string, options: { type: string }) =>
+  .command('init [name]')
+  .description('新建市场：marketplace.yaml 和官方 plugkit 插件')
+  .option('--owner <name>', '市场的所有者，写进各客户端的索引')
+  .option('--no-plugkit', '不带官方 plugkit 插件')
+  .action((name: string | undefined, options: { owner?: string; plugkit: boolean }) =>
     runInit(name, { ...options, root: rootOption() }),
   );
 
 program
-  .command('add <component> <plugin-name> <component-name>')
-  .description('向已有插件追加组件: skill, mcp, lsp, hook')
-  .action((component: string, pluginName: string, componentName: string) =>
-    runAdd(component, pluginName, componentName, { root: rootOption() }),
+  .command('new <name>')
+  .description('在 plugins/ 下新建标准插件，并登记到 marketplace.yaml')
+  .option('--hooks', '同时生成 hooks.json 示例')
+  .action((name: string, options: { hooks?: boolean }) =>
+    runNew(name, { ...options, root: rootOption() }),
   );
 
 program
-  .command('import-skill <source> [name]')
-  .description('导入已有 skill 目录，生成新的 skill 插件')
-  .option('--description <text>', '覆盖插件描述')
-  .option('--author <name>', '覆盖插件作者名')
-  .action(
-    (
-      source: string,
-      name: string | undefined,
-      options: { description?: string; author?: string },
-    ) => runImportSkill(source, name, { ...options, root: rootOption() }),
+  .command('validate [path]')
+  .description('检查市场；path 指向插件目录时只检查那个插件')
+  .action((path: string | undefined) =>
+    runValidate(path && fromCommandLine(path), { root: rootOption() }),
   );
 
 program
-  .command('validate [name]')
-  .description('验证插件格式')
-  .option('-a, --all', '验证所有插件')
-  .action((name: string | undefined, options: { all: boolean }) =>
-    runValidate(name, { ...options, root: rootOption() }),
-  );
+  .command('build')
+  .description('生成各客户端的适配包和市场索引')
+  .option('--check', '只检查生成的文件是否最新，不写入；过期时退出码为 1')
+  .action((options: { check?: boolean }) => runBuild({ ...options, root: rootOption() }));
 
 program
-  .command('build [name]')
-  .description('从 plugin.yaml 生成 portable、平台原生与 DSH 产物')
-  .option('-a, --all', '构建所有插件')
-  .action((name: string | undefined, options: { all: boolean }) =>
-    runBuild(name, { ...options, root: rootOption() }),
-  );
+  .command('update [name]')
+  .description('把外部插件锁定到所跟随分支或标签的最新提交')
+  .action((name: string | undefined) => runUpdate(name, { root: rootOption() }));
 
 program
-  .command('index')
-  .description('生成 marketplace 索引文件')
-  .action(() => runIndexGen({ root: rootOption() }));
-
-program
-  .command('release-local')
-  .description('组装本地发布包')
-  .action(() => runReleaseLocal({ root: rootOption() }));
-
-program
-  .command('install-repo <source>')
+  .command('install <source>')
   .description('把已就绪的 marketplace 交付到所选 agent，可用 --plugin 同时安装插件')
   .option(
     '--agent <agent>',
@@ -169,7 +138,7 @@ program
   .option('--all', '选择全部七个 agent（Cursor/无 --plugin 的 DSH 仍需手工处理）')
   .option('--dsh-profile <name>', 'DSH profile 名称', 'web')
   .option('--dsh-commit <sha>', 'DSH Git 来源的 40 位 commit')
-  .option('--dsh-path <dir>', 'DSH Git 来源中单个插件的包目录；默认 plugins/<plugin>')
+  .option('--dsh-path <dir>', 'DSH Git 来源中单个插件的包目录；默认 generated/dsh/<plugin>')
   .option(
     '--plugin <name>',
     '目标处理后通过 agent 自身 CLI 安装插件，可重复（claude、codex、dsh）',
@@ -188,7 +157,7 @@ program
         dshPath?: string;
       },
     ) => {
-      const result = await runInstallRepo(source, options);
+      const result = await runInstall(source, options);
       process.exitCode = result.exitCode;
     },
   );

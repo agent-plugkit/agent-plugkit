@@ -1,387 +1,331 @@
 # agent-plugkit
 
-`agent-plugkit` is a CLI-first toolkit for building and maintaining AI agent plugin marketplaces.
+`agent-plugkit` builds plugin marketplaces for AI coding agents from standard
+[Agent Plugins](https://agent-plugins.org/specification). You write each plugin once, with Skills,
+MCP servers, and hooks in the standard format. The CLI checks it, generates what a client still needs
+to run it, and writes the marketplace index for Claude Code, Codex, Cursor, Grok, GitHub Copilot,
+VS Code, and DSH.
 
-It lets you keep plugin metadata in one declarative `plugin.yaml`, then generate an [Agent Plugins 1.0](https://agent-plugins.org/specification) portable package, Claude Code and Codex native artifacts, DSH bundles and market indexes, and client marketplace indexes from that source.
+## Quick start
 
-## Why
-
-AI coding agent ecosystems now have rules sync tools, Agent Skills, content marketplaces, MCP registries, and platform-native plugin formats. `agent-plugkit` focuses on one narrower job: helping teams operate a structured plugin marketplace repository without hand-editing every platform manifest.
-
-It is not a rules synchronizer like Ruler or LNAI, and it is not a content catalog like wshobson/agents. It is the maintenance toolchain for your own marketplace.
-
-## Install
+You need Node.js 20 or later.
 
 ```bash
-npx agent-plugkit --help
+npx agent-plugkit init my-marketplace --owner "Acme"
+npx agent-plugkit new release-notes
+npx agent-plugkit validate
+npx agent-plugkit build
 ```
 
-For a repository that wants a pinned version:
+`init` creates `marketplace.yaml` in the current directory, and `new` creates the plugin in
+`plugins/release-notes/`. After `build`, commit everything, including the generated files, and push.
+Anyone with access to the repository can then install from it:
 
 ```bash
-npm install --save-dev agent-plugkit
+npx agent-plugkit install OWNER/REPO --agent claude --plugin release-notes
 ```
 
 ## Commands
 
-```bash
-npx agent-plugkit init-repo [name] --organization "Team Name" [--no-plugkit]
-npx agent-plugkit init <plugin-name> --type <skill|mcp|lsp|hook>
-npx agent-plugkit add <skill|mcp|lsp|hook> <plugin-name> <component-name>
-npx agent-plugkit import-skill <source-dir> [plugin-name] [--description "..."] [--author "..."]
-npx agent-plugkit build [plugin-name] --all
-npx agent-plugkit index
-npx agent-plugkit validate [plugin-name] --all
-npx agent-plugkit release-local
-npx agent-plugkit install-repo <git-repo|local-path> [--agent <agent>...] [--all] [--plugin <name>...]
-```
+| Command | What it does |
+| --- | --- |
+| `init [name] [--owner <name>] [--no-plugkit]` | Creates a marketplace. It includes the `plugkit` plugin, which teaches agents to maintain it, unless you pass `--no-plugkit` |
+| `new <name> [--hooks]` | Creates a plugin in `plugins/` and adds it to `marketplace.yaml` |
+| `validate [path]` | Checks the marketplace, or only the plugin at `path`, and shows what each client gets |
+| `build [--check]` | Writes the generated plugins and indexes. `--check` writes nothing and fails if they are out of date |
+| `update [name]` | Moves plugins from other repositories to the latest commit of the branch or tag they follow |
+| `install <source>` | Registers a marketplace with clients and installs plugins from it |
 
-Use `--root <dir>` when running from outside a marketplace repository:
+Commands look for `marketplace.yaml` in the current directory and its parents. Pass `--root <dir>` to
+start somewhere else. Messages are in Chinese.
 
-```bash
-npx agent-plugkit --root /path/to/marketplace validate --all
-```
-
-## Marketplace Shape
+## Writing a plugin
 
 ```text
-.
-├── marketplace.yaml
-├── plugins/
-│   ├── plugkit/
-│   │   ├── plugin.yaml
-│   │   └── skills/
-│   │       ├── setup/
-│   │       │   └── SKILL.md
-│   │       └── maintain/
-│   │           └── SKILL.md
-│   └── my-plugin/
-│       ├── plugin.yaml
-│       ├── plugin.json
-│       ├── mcp.json              # only when MCP servers are declared
-│       ├── package.json          # only when platform.dsh is declared
-│       ├── cordis.patch.yml      # only when platform.dsh is declared
-│       ├── lib/                  # only for DSH skills
-│       └── skills/
-├── .github/plugin/marketplace.json
-├── .cursor-plugin/marketplace.json
-├── .claude-plugin/marketplace.json
-├── .agents/plugins/marketplace.json
-├── .grok-plugin/marketplace.json
-├── dsh-market.json               # only when a plugin has platform.dsh.release
-└── marketplace.json
+plugins/my-plugin/
+├── plugin.json               name, version, description, …
+├── skills/<name>/SKILL.md
+├── mcp.json                  MCP servers
+├── hooks.json                needs version 1.1.0
+├── assets/icon.png           needs version 1.1.0
+└── io.github.agent-plugkit/  content for one client only
 ```
 
-Each plugin owns a `plugin.yaml`:
+Only `plugin.json` is required. All of these files follow the
+[specification](https://agent-plugins.org/specification), and the JSON files must declare the same
+version. Use 1.0.0 unless the plugin has hooks. Codex only accepts 1.0.0, so a 1.1.0 plugin needs a
+second copy for it. Codex versions before 0.146.0 can't read standard plugins at all.
 
-```yaml
-name: my-plugin
-version: "0.1.0"
-description: "Describe the plugin"
-author:
-  name: "Team Name"
-category: tooling
-tags: []
+Everything in a plugin is published, including the `env` and `headers` of MCP servers. Keep
+credentials out of it.
 
-components:
-  skills:
-    - name: my-plugin
-      path: skills/my-plugin
-      description: "Skill description"
+### What each client gets
 
-platform:
-  codex:
-    interface:
-      displayName: "My Plugin"
-      capabilities: ["Interactive", "Write"]
-      defaultPrompt:
-        - "Help me use My Plugin."
-  dsh:
-    package: "@team/my-plugin"   # optional; defaults to name
-    title:
-      en: My Plugin
-    description:
-      en: Describe the plugin for DSH.
-    engines:
-      dsh: ">=0.2.1-rc.2 <0.3.0"
-    release:                     # optional; required for dsh-market.json
-      source:
-        type: npm
-        # registry: https://registry.example.com/
-      publishTimestamp: 1760000000
-```
+A client uses your plugin directory directly if it can. Otherwise `build` generates a copy for it in
+`generated/<client>/<plugin>/`.
 
-The canonical `name` is also the portable package identifier: use 2–64 lowercase letters,
-digits, or single hyphens, with an alphanumeric first and last character; consecutive `--` is
-rejected before any Agent Plugins manifest is generated.
+| Client | Uses your directory when | What its generated copy adds |
+| --- | --- | --- |
+| Claude Code | the plugin only has Skills | `.claude-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json` |
+| Cursor | the plugin only has Skills | `.cursor-plugin/plugin.json`, `mcp.json`, `hooks/hooks.json` |
+| Grok | the plugin only has Skills | `.grok-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json` |
+| Codex | the plugin declares 1.0.0 | a 1.0.0 `plugin.json`, with hooks and 1.1.0 fields under `extensions["com.openai"]` |
+| Copilot, VS Code | always | |
+| DSH | never | a DSH bundle, if the plugin has a [`dsh.json`](#dsh) |
 
-`platform.codex.interface` is optional. `capabilities` is an array of non-empty strings;
-`defaultPrompt` accepts one to three non-empty strings of at most 128 characters each. When these
-fields are omitted, the Codex adapter emits `capabilities: []` and a safe
-`defaultPrompt: ["Help me use <Display Name>."]` fallback. Optional `author.email` and `author.url`
-are omitted from the Codex manifest when they are not declared instead of being written as empty
-strings.
+A client also gets a copy if you wrote [content for that client](#content-for-one-client), or if it
+would reject something in `plugin.json`, such as a dot in the name for Grok. What it would reject is
+changed or left out of the copy and the index, and `validate` tells you what.
 
-Supported components:
+If your directory already contains a native manifest for Claude Code, Cursor, or Grok, such as
+`.claude-plugin/plugin.json`, that client uses your directory as it is and only loads what that manifest
+covers. `validate` warns you if it would miss your standard hooks or MCP servers. Codex goes by
+`plugin.json` even if there is a `.codex-plugin/plugin.json`.
 
-- `skills`: Agent Skills instruction directories discovered strictly as `skills/<name>/SKILL.md`; `validate` checks the required frontmatter, directory/name match, and declared/discovered set.
-- `mcp`: MCP server metadata. Legacy or explicit `stdio` supports `command`, `args`, `env`, and `cwd`; `streamable-http` and `sse` support `url` and `headers`.
-- `hooks`: Claude Code hook configuration. The current Codex ingestion manifest does not accept a `hooks` field, so the Codex adapter deliberately omits it.
-- `lsp`: Claude Code LSP configuration. Pair it with a skill when Codex strategy guidance is needed.
+### Hooks
 
-Optional portable metadata can be declared as `homepage`, `repository`, and `license` alongside the existing author and tag fields. Transport path, URL, and header safety is validated before delivery; invalid servers are never silently dropped or converted to another transport. MCP `env` and `headers` are visible package data, not portable secret or OAuth mechanisms—do not place credentials in them.
+Claude Code, Codex, Cursor, and Grok can't run standard hooks themselves. Their copies include a
+script, `runtime.mjs`, that turns the client's event into the standard input, runs your handler, and
+turns its output back into what the client expects.
 
-`platform.dsh` is an opt-in distribution adapter, not part of the Agent Plugins portable contract. It maps DSH's bundle + market index format; DSH does not read `plugin.json`. Skills and MCP are mapped; hooks and LSP have no DSH 0.2.1-rc.2 equivalent and are reported as build warnings after a supported bundle is still generated. `sse` MCP and bundle-relative `cwd`/command are rejected because a static DSH patch cannot resolve them safely.
-
-## Agent Plugins and Client Marketplaces
-
-`agent-plugkit build` emits the fixed Agent Plugins 1.0.0 portable contract at each plugin root:
-
-- `plugin.json` with the canonical 1.0.0 schema identifier.
-- `skills/<name>/SKILL.md` as the protocol-discovered Skill set.
-- `mcp.json` when MCP servers are declared.
-
-Agent Plugins 1.0 standardizes portable Skills and MCP servers. Hooks, LSP configuration, installation sources, registries, and marketplace/update policy remain client-specific. That boundary follows the [Agent Plugins client implementer guidance](https://agent-plugins.org/client-implementers); the client indexes below are distribution adapters, not fields in the portable manifest.
-
-After a repository is available to its intended users, `install-repo` registers its generated
-indexes with selected clients:
-
-```bash
-npx agent-plugkit install-repo OWNER/REPO
-npx agent-plugkit install-repo OWNER/REPO --agent claude --agent codex
-npx agent-plugkit install-repo /absolute/path/to/marketplace --all
-```
-
-To register a marketplace and install plugins from it in one step, add `--plugin` (repeatable):
-
-```bash
-npx agent-plugkit install-repo agent-plugkit/plugkit-marketplace --agent claude --plugin musekit
-npx agent-plugkit install-repo agent-plugkit/plugkit-marketplace --agent codex --plugin musekit
-```
-
-After a target completes, `--plugin` runs that client's install command. Claude/Codex read
-`plugin marketplace list --json` to find the marketplace name registered for the same source
-(matched by path/URL/repo, not by name); DSH skips that lookup and installs directly into its
-profile:
-
-| Target | Install command |
-| --- | --- |
-| `claude` | `claude plugin install <plugin>@<marketplace>` |
-| `codex` | `codex plugin add <plugin>@<marketplace>` |
-| `dsh` | `dsh plugin --profile <dsh-profile> add <bundle>` |
-
-Pass only the plugin name (for example `musekit`); `@marketplace` is resolved automatically for
-Claude/Codex. DSH uses `--dsh-profile` (default `web`); Git sources also accept `--dsh-commit <sha>`
-and `--dsh-path <dir>` (default `plugins/<plugin>`). If a client CLI is missing, both its
-registration and its plugin installs are reported as `[缺少 CLI]` with an install hint. Targets
-without a documented plugin install command (Grok Build, GitHub Copilot, VS Code, Cursor) still
-register the marketplace, and each requested plugin is reported as `[需手动]`. The supported install
-commands are idempotent, so re-running the same command is safe.
-
-Without `--agent` or `--all`, an interactive terminal shows a numbered multi-select and defaults to
-the targets that can currently be handled automatically. Non-interactive callers must pass an
-explicit selection. Target IDs are `claude`, `codex`, `grok`, `copilot`, `vscode`, `cursor`, and
-`dsh`; repeated `--agent` values are deduplicated and `--all` includes Cursor and DSH. The DSH target
-has no marketplace-registration primitive: with `--plugin` it installs those bundles into a DSH
-profile, and without `--plugin` it reports `[需手动]` with the Discover/index instructions.
-
-Client behavior is deliberately adapter-specific:
-
-- Claude Code, Codex, Grok Build, and GitHub Copilot share one native registration path: probe
-  `plugin marketplace add --help`, then `plugin marketplace list --json` and skip `add` when the
-  source already matches by path/URL/repo (not marketplace name alone). If list is unavailable or
-  does not match, they run `plugin marketplace add <source>`; residual “already configured /
-  already added / already on disk” failures still count as completed.
-- VS Code atomically updates the current user's JSONC `settings.json`, enables
-  `chat.plugins.enabled`, and deduplicates `chat.plugins.marketplaces`. Local directories are stored
-  as `file://` URIs. Comments, trailing commas, indentation, unrelated settings, and the existing
-  file mode are preserved. Only a safe absolute user configuration root and lossless UTF-8 input
-  are accepted. If deduplication cannot retain existing comments, or the file is malformed or
-  a revision/guard check detects a concurrent change, registration fails without overwriting it.
-  This is a pure Node best-effort transaction rather than filesystem compare-and-swap: an
-  uncooperative writer that atomically replaces the path with a new inode after the last observable
-  check but before either candidate commit or guard-content recovery rename can still be overwritten.
-  Failure output therefore directs users to inspect the current file instead of claiming every
-  failure left the original untouched. A local Marketplace cannot contain, equal, or resolve through
-  a symlink to the selected VS Code user settings path.
-- Cursor remains selectable but returns a manual task: Team/Enterprise administrators use
-  Dashboard → Plugins → Add Marketplace → Import from Repo. No private cache, database, or
-  undocumented Cursor command is touched.
-
-Accepted sources are an existing local directory, `owner/repo`, an HTTPS Git URL, or an SSH Git
-URL. Missing path-like inputs, ambiguous bare values, option-like values, non-HTTPS Web URLs, and
-sources containing C0/C1/DEL control characters (including percent-decoded URL controls), dot-only
-Git shorthand segments, or embedded URL credentials are rejected before any client action. A local
-directory must already contain the selected client's generated index or, for DSH, its generated
-bundle files; `install-repo` never builds or repairs them.
-
-Each target is processed in a fixed order and a failure does not stop later targets unless a user or
-child-process interrupt occurs. The final text summary uses explicit labels such as `[完成]`,
-`[缺少 CLI]`, `[需手动]`, and `[失败]`:
-
-| Exit code | Meaning |
-| --- | --- |
-| `0` | Every selected target completed registration or VS Code configuration injection (and every requested plugin install) |
-| `2` | At least one target completed and at least one target is missing, manual, or failed |
-| `1` | No target completed, or source/argument preflight failed |
-| `130` | The user or a client process interrupted the run |
-
-The generated indexes still support direct client flows when needed:
-
-- GitHub Copilot CLI checks root `marketplace.json` before `.github/plugin/marketplace.json`; `agent-plugkit` emits the same client-compatible bytes at both paths so the legacy root mirror cannot shadow the canonical GitHub index. The Claude path remains a client fallback:
-
-  ```bash
-  copilot plugin marketplace add OWNER/REPO
-  copilot plugin install PLUGIN_NAME@MARKETPLACE_NAME
-  ```
-
-- VS Code can register the same Git marketplace in `settings.json`, then install from the Agent Plugins view or Agent Customizations editor:
-
-  ```json
-  {
-    "chat.plugins.marketplaces": ["OWNER/REPO"]
-  }
-  ```
-
-- Cursor Team/Enterprise can use Dashboard → Plugins → Add Marketplace → Import from Repo. Cursor detects the root Agent Plugins `plugin.json` for entries referenced by `.cursor-plugin/marketplace.json`.
-
-- Grok Build registers a marketplace that already has `.grok-plugin/marketplace.json`:
-
-  ```bash
-  grok plugin marketplace add OWNER/REPO
-  ```
-
-`install-repo` performs only current-user Marketplace registration or VS Code configuration and,
-when `--plugin` is given, plugin installation through the Claude Code, Codex, or DSH CLI. It does not
-push or publish a Git repository, build or modify the source, install a missing client CLI, import
-into Cursor automatically, or install plugins without an explicit `--plugin`. `release-local` only
-creates a checked local directory and tar archive.
-
-## DSH Bundles and Market Index
-
-DSH's installable unit is a **bundle** (`package.json` with `dsh.bundle.patch` plus a
-`cordis.patch.yml`), and its marketplace is a separate format-1 JSON index. Declaring
-`platform.dsh` makes `build` generate those artifacts from the same `plugin.yaml`:
-
-```bash
-npx agent-plugkit build --all
-npx agent-plugkit index
-```
-
-For a plugin with `platform.dsh` and skills/MCP:
-
-- `plugins/<name>/package.json` declares `dsh.bundle.patch`, `engines.dsh`, and the npm-facing package fields.
-- `plugins/<name>/cordis.patch.yml` inserts one `@deepseek-ai/dsh-mcp-client` row per MCP server and, when skills exist, one provider row.
-- `plugins/<name>/lib/skill-provider.js` and `lib/skill-manifest.json` expose `skills/<name>/SKILL.md` through `ctx.skills.registerProvider`; the provider has no npm dependencies and reads the skill body at call time.
-- `dsh-market.json` is generated only for plugins with `platform.dsh.release`; npm and Git sources are both supported. A Git source is pinned by commit and optional package path, exactly as DSH's format requires.
-
-Skill candidates use DSH's bundled precedence (`rank: 600`). Changes to skill frontmatter
-require a rebuild; source revisions are checked before committing the generated metadata.
-`index` requires the complete bundle to match the current declaration and skill metadata.
-Changing `bundle.patch` cannot overwrite an existing file unless it is the previously generated
-patch, and it cannot target source files or other platform artifacts. Moving the patch or
-removing DSH support cleans up the previous path recorded in the generated `package.json`,
-including custom paths such as `config/dsh.yml`. Local installation authorizes the package,
-patch, skill provider and skill manifest paths, rejecting symlinks in files or parent directories. Streamable HTTP MCP endpoints retain their query parameters.
-
-Install bundles into a DSH profile through the unified `install-repo` entry point:
-
-```bash
-npx agent-plugkit install-repo /path/to/marketplace --agent dsh --plugin my-plugin --dsh-profile web
-npx agent-plugkit install-repo owner/repo --agent dsh --plugin my-plugin --dsh-profile web
-npx agent-plugkit install-repo https://github.com/owner/repo --agent dsh --plugin my-plugin \
-  --dsh-profile web --dsh-commit <sha> --dsh-path packages/my-plugin
-```
-
-DSH's target has no marketplace-registration step: `--plugin` is required, and the command runs
-DSH's documented `dsh plugin --profile <profile> add <bundle>`. Without `--plugin`, the DSH target
-reports `[需手动]` and tells the user to add the repository's `dsh-market.json` in DSH Web's
-**Custom plugin markets** (the experimental plugin market bundle must be enabled). Git sources
-cannot be enumerated without cloning, so they require explicit `--plugin`; without `--dsh-commit`
-the command resolves `HEAD` with `git ls-remote` and installs a commit-pinned
-`git+<repo>.git#<sha>&path:/plugins/<plugin>` spec.
-
-## Importing an Existing Skill
-
-`agent-plugkit import-skill <source-dir> [plugin-name]` turns a skill that already exists on disk into a new, single-skill plugin — no template placeholders to fill in by hand.
-
-```bash
-npx agent-plugkit import-skill ~/.claude/skills/dataviz
-npx agent-plugkit import-skill ~/.claude/skills/dataviz custom-name --description "..." --author "..."
-```
-
-- **One skill in, one plugin out.** It always creates a brand-new plugin (`plugins/<name>/`); it does not add a skill to an existing plugin and does not import multiple skills in one call.
-- **Two local source shapes are accepted**: a directory containing `SKILL.md` directly, or an existing plugin-shaped directory with a `skills/` subfolder — when that subfolder holds exactly one skill, it is selected automatically. Pointing at a single `SKILL.md` file or a remote git/npm source is not supported.
-- **`SKILL.md` is copied byte-for-byte and never rewritten.** `plugin.yaml` metadata (`name`, `description`, `argument-hint`) is derived from the source `SKILL.md` frontmatter, with `[plugin-name]`, `--description`, and `--author` as explicit overrides. Any mismatch between the frontmatter and the derived plugin name is reported as a warning, not silently fixed by editing the source file.
-- Like `init` and `add`, it only prints next-step guidance (`build` / `validate`) — it does not run them automatically.
-
-## Generated Artifacts
-
-`agent-plugkit build` writes plugin-level artifacts:
-
-- `plugins/**/plugin.json`
-- `plugins/**/mcp.json` (when MCP servers are declared)
-- `plugins/**/.claude-plugin/plugin.json`
-- `plugins/**/.codex-plugin/plugin.json`
-- `plugins/**/.mcp.json`
-- `plugins/**/.lsp.json`
-- `plugins/**/hooks/hooks.json`
-- `plugins/**/package.json` (when `platform.dsh` is declared)
-- `plugins/**/cordis.patch.yml` (when `platform.dsh` is declared)
-- `plugins/**/lib/skill-provider.js` and `lib/skill-manifest.json` (when DSH skills are declared)
-
-`agent-plugkit index` writes marketplace-level artifacts:
-
-- `.github/plugin/marketplace.json`
-- `.cursor-plugin/marketplace.json`
-- `.claude-plugin/marketplace.json`
-- `.agents/plugins/marketplace.json`
-- `.grok-plugin/marketplace.json`
-- `marketplace.json`
-- `plugins/CATALOG.md`
-- `dsh-market.json` (when at least one plugin has `platform.dsh.release`)
-
-Generated files should be regenerated, not edited by hand.
-
-## Recommended Scripts
-
-`agent-plugkit init-repo` writes scripts like these:
+Each handler can have two hints:
 
 ```json
 {
-  "scripts": {
-    "mp": "npx agent-plugkit",
-    "validate:plugins": "npx agent-plugkit validate --all",
-    "build:plugins": "npx agent-plugkit build --all",
-    "build:index": "npx agent-plugkit index",
-    "build:all": "npm run build:plugins && npm run build:index",
-    "ci:local": "npm run build:all && npm run validate:plugins",
-    "release:local": "npm run ci:local && npx agent-plugkit release-local"
+  "command": "node",
+  "args": ["hooks/check.mjs"],
+  "extensions": {
+    "io.github.agent-plugkit": { "timeout": 10, "statusMessage": "Checking the command" }
   }
 }
 ```
 
-## Official Marketplace
+`timeout` is a whole number of seconds. The default is 30 for `SessionStart`, `UserPromptSubmit`, and
+`PreToolUse`, and 600 for `PostToolUse` and `Stop`. `statusMessage` is shown in Claude Code and Codex.
 
-Curated plugins and generated client indexes are maintained separately in
-[`agent-plugkit/plugkit-marketplace`](https://github.com/agent-plugkit/plugkit-marketplace). This CLI repository does
-not contain or build that catalog; its integration tests create isolated temporary marketplaces.
+A hook that fails, times out, or can't start does not block anything. If a check has to block when it
+fails, write it as a native hook in the client's extension directory, with `onFailure: "block"` in
+Claude Code (2.1.295 or later) or `failClosed` in Cursor and Grok.
 
-## Development
+Clients differ in what their hooks can do:
 
-```bash
-npm install
-npm run build
-npm test
-npm run pack:cli
-npm run check:public
+- **Claude Code** has to be version 2.1.139 or later. In the names of MCP tools, it replaces everything
+  except letters, digits, `-`, and `_` with `_` before your hook sees them.
+- **Codex** runs a plugin's hooks after the user trusts them in `/hooks`, and asks again when the plugin
+  changes. A hook can't approve a tool call. Shell results arrive without a `tool_profile`, and there is
+  no event when an MCP tool fails. MCP tool names change as in Claude Code, and `-` becomes `_` as well.
+- **Grok** ignores `additional_context` from `SessionStart` and `UserPromptSubmit`. If a hook allows a tool
+  call, Grok still asks the user when it normally would.
+- **VS Code** doesn't run hooks in local mode. Copilot CLI does.
+- **DSH** has no hooks.
+
+### MCP servers
+
+Claude Code, Cursor, and Grok don't support everything the standard allows for stdio servers, such as
+`cwd`, `${PLUGIN_DATA}`, or commands inside the plugin. Their copies start these servers through
+`runtime.mjs` too. Two kinds of server don't need it:
+
+- remote servers
+- servers started with `uvx`, `pipx`, `bunx`, `docker`, or `podman` that don't refer to the plugin's files.
+  The client chooses their working directory, and Cursor doesn't give them `PLUGIN_DATA`
+
+### Node.js on users' machines
+
+Anyone who installs a plugin that uses `runtime.mjs` needs Node.js 18 or later on their `PATH`. Without
+it, the hooks have no effect and those MCP servers don't start. Plugins that only have Skills don't need
+Node.js. `validate` tells you which plugins do.
+
+### Content for one client
+
+Use the `io.github.agent-plugkit/` directory for what the standard doesn't cover, such as Claude Code
+subagents or LSP servers:
+
+```text
+io.github.agent-plugkit/
+├── claude/      .claude-plugin/plugin.json, .mcp.json, hooks/hooks.json, agents/, .lsp.json, …
+├── codex/       plugin.json, mcp.json, hooks/hooks.json, …
+├── copilot/     plugin.json, mcp.json, com.github.copilot/, …
+├── cursor/      .cursor-plugin/plugin.json, mcp.json, hooks/hooks.json, rules/, …
+├── grok/        .grok-plugin/plugin.json, .mcp.json, hooks/hooks.json, …
+└── dsh.json
 ```
 
-The public contract is the CLI, `marketplace.yaml`, `plugin.yaml`, and generated marketplace artifacts. Internal TypeScript functions are intentionally not documented as a Node library API yet (see [ADR-0001](https://github.com/agent-plugkit/agent-plugkit/blob/main/docs/adr/0001-cli-only-public-contract.md)).
+Lay out each directory the way that client lays out its own plugins, and write hooks in its own format.
+`build` puts the directory on top of the client's copy: JSON files are merged by key and your values win,
+lists of hooks are added to the end, and any other file replaces the one with the same name. Everything
+outside this directory goes to every client.
 
-## Project Docs
+If a client has an official namespace, such as `com.openai` for Codex or `com.github.copilot` for
+Copilot, use that where you can. It also works for people who install your plugin directory without this
+CLI.
 
-- [`AGENTS.md`](https://github.com/agent-plugkit/agent-plugkit/blob/main/AGENTS.md) — repository rules, architecture boundaries, and definition of done.
-- [`docs/architecture/overview.md`](https://github.com/agent-plugkit/agent-plugkit/blob/main/docs/architecture/overview.md) — layering, invariants, and known debt.
-- [`docs/product/`](https://github.com/agent-plugkit/agent-plugkit/tree/main/docs/product) — positioning, roadmap, and risks.
-- [`docs/release/`](https://github.com/agent-plugkit/agent-plugkit/tree/main/docs/release) — release plan and gates.
+In a 1.0.0 plugin, `extensions["com.openai"].interface` replaces everything Codex would otherwise show
+from the standard fields. If you add it, include `shortDescription` and `developerName` too.
+
+## marketplace.yaml
+
+```yaml
+name: my-marketplace
+displayName: My Marketplace
+description: Plugins for our team
+owner: { name: Acme }
+plugins:
+  - source: ./plugins/release-notes
+    category: Writing
+  - source: github:someone/their-repo
+    path: plugins/linter
+    ref: v1.4.0
+    sha: 9c1e0d5b8f3a4c7e6d2b1a0f9e8d7c6b5a493827   # written by `update`
+    clients: [claude, codex]
+    index:
+      codex: { policy: { installation: INSTALLED_BY_DEFAULT } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `source` | A directory in this repository (`./…`, or `.` if the repository itself is the plugin), `github:owner/repo`, or an HTTPS or SSH Git URL |
+| `path` | The plugin's directory in the other repository. Defaults to its root |
+| `ref` | The branch or tag to follow. Defaults to the default branch |
+| `sha` | The commit to use, written by `update` |
+| `category` | Shown in client indexes |
+| `clients` | Which clients get the plugin: `claude`, `codex`, `cursor`, `grok`, `copilot`, `dsh`. Defaults to all |
+| `index` | Extra fields for the plugin's entry in a client's index |
+
+### Plugins from other repositories
+
+Run `agent-plugkit update` after adding one. It looks up the commit and writes it to `sha`, keeping your
+comments. `build` only uses that commit, so the result doesn't change until you run `update` again. To
+update one plugin, pass the last part of its `path`, or its repository name.
+
+Repositories are fetched with your own `git` and its credentials, so private ones work if your machine
+and CI can access them.
+
+A client's index points to the other repository if it can. If the plugin needs a generated copy, or the
+index can't point there, the copy goes into your repository. Grok can't refer to a subdirectory, and
+Cursor needs a URL that ends in `.git`. `build` lists the plugins it copied. Check that list before you
+push to a public repository. Copies don't include submodules or the contents of Git LFS files.
+
+## Generated files
+
+`build` writes these files and removes the ones it no longer needs. Commit them, and don't edit them by
+hand:
+
+- `generated/`
+- `.claude-plugin/marketplace.json`
+- `.agents/plugins/marketplace.json` (Codex)
+- `.cursor-plugin/marketplace.json`
+- `.grok-plugin/marketplace.json`
+- `.github/plugin/marketplace.json` (Copilot and VS Code)
+- `dsh-market.json`
+
+`build` takes over the whole `generated/` directory. If it already contains files from another tool,
+`build` stops until you move them.
+
+On Windows, Git doesn't notice which files are executable. If a generated file has to be, `build` prints
+the `git add --chmod=+x` command to run before you commit. File names that a shell could misread are not
+in the command. `build` lists them separately, and you have to quote them yourself.
+
+In CI, run `npx agent-plugkit build --check` to catch files that are out of date.
+
+## Installing a marketplace
+
+```bash
+npx agent-plugkit install OWNER/REPO                                  # choose clients from a list
+npx agent-plugkit install OWNER/REPO --agent claude --agent codex
+npx agent-plugkit install OWNER/REPO --agent claude --plugin release-notes
+npx agent-plugkit install /path/to/marketplace --all
+```
+
+The source can be a local directory, `owner/repo`, or an HTTPS or SSH Git URL. URLs with embedded
+credentials are rejected. A local directory must already be built: `install` never changes the source.
+
+Clients are `claude`, `codex`, `grok`, `copilot`, `vscode`, `cursor`, and `dsh`. Without `--agent` or
+`--all`, the CLI asks which ones to use, so scripts have to pass one of them.
+
+| Client | Registering | `--plugin` |
+| --- | --- | --- |
+| Claude Code | `claude plugin marketplace add` | `claude plugin install <plugin>@<marketplace>` |
+| Codex | `codex plugin marketplace add` | `codex plugin add <plugin>@<marketplace>` |
+| Grok, Copilot | `plugin marketplace add` of their CLI | manual |
+| VS Code | adds the source to your user `settings.json` | manual |
+| Cursor | manual: a Team or Enterprise administrator uses Dashboard → Plugins → Add Marketplace → Import from Repo | manual |
+| DSH | has no such step | `dsh plugin add`, see [DSH](#dsh) |
+
+Pass only the plugin's name. The CLI finds the marketplace's name in the client's list by comparing
+sources. For a local directory it compares real paths, and for GitHub it treats `owner/repo`, HTTPS, and
+SSH as the same. A marketplace that is already registered is skipped, so you can run the same command
+again.
+
+One client failing doesn't stop the others. Each result has a label: `[完成]` done, `[缺少 CLI]` client
+not installed, `[需手动]` manual step needed, `[失败]` failed, `[中断]` interrupted.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Everything you asked for was done |
+| `2` | At least one client is done, and at least one is not |
+| `1` | Nothing was done, or the arguments were wrong |
+| `130` | Interrupted |
+
+### VS Code settings
+
+For VS Code, `install` turns on `chat.plugins.enabled` and adds the source to
+`chat.plugins.marketplaces`. It keeps your comments, formatting, and other settings. If the file isn't
+valid JSONC, or changes while it is being updated, the CLI stops without overwriting it.
+
+There is one gap. Node.js can't replace a file only if it is unchanged, so an edit saved in the instant
+between the last check and the replacement can be lost. If the CLI reports a failure, look at the file
+before you retry.
+
+## DSH
+
+DSH doesn't read `plugin.json`. It installs bundles, which are npm-style packages. To get one, add
+`io.github.agent-plugkit/dsh.json` to the plugin:
+
+```json
+{
+  "package": "@acme/release-notes",
+  "title": { "en": "Release notes" },
+  "labels": ["writing"],
+  "engines": { "dsh": ">=0.3.0-rc.4 <0.4.0" },
+  "release": {
+    "source": { "type": "npm" },
+    "publishTimestamp": 1760000000
+  }
+}
+```
+
+Only `engines` is required. You can also set `description` and `icon`. What you leave out comes from
+`plugin.json`, where `version` has to be a full version number such as `1.2.0`. `build` writes the bundle
+to `generated/dsh/<plugin>/`.
+
+Plugins with a `release` are also listed in `dsh-market.json`. The `source` is where that version was
+published: `npm`, optionally with a `registry`, or `git` with a `url` and `commit`.
+
+DSH supports Skills and MCP servers, but not SSE servers or servers that refer to the plugin's files.
+`validate` reports those as errors.
+
+To install a bundle into a DSH profile:
+
+```bash
+npx agent-plugkit install /path/to/marketplace --agent dsh --plugin release-notes
+npx agent-plugkit install OWNER/REPO --agent dsh --plugin release-notes --dsh-profile web
+```
+
+The profile defaults to `web`. For a Git source, the CLI pins the latest commit and expects the bundle in
+`generated/dsh/<plugin>`. Use `--dsh-commit` and `--dsh-path` to change that. To browse a marketplace
+instead, add the URL of its `dsh-market.json` under **Custom plugin markets** in DSH Web.
+
+A bundle runs inside DSH. For a local directory, the CLI therefore builds the bundle again in memory and
+refuses to install one that is different. An extra file counts too, even if Git ignores it. If the plugin
+comes from another repository, the check can mean fetching its pinned commit. When the CLI can't get the
+plugin, it doesn't install the bundle either.
+
+## Scope
+
+The CLI, `marketplace.yaml`, `dsh.json`, and the generated files are the public interface. There is no
+Node.js API. `agent-plugkit` doesn't sync rules between agents and isn't a plugin catalog. Our own
+plugins are in [plugkit-marketplace](https://github.com/agent-plugkit/plugkit-marketplace).
+
+To work on the CLI itself, see the
+[repository](https://github.com/agent-plugkit/agent-plugkit) and its
+[architecture notes](https://github.com/agent-plugkit/agent-plugkit/blob/main/docs/architecture/overview.md).

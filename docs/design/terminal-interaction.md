@@ -2,9 +2,9 @@
 
 - 状态：active
 - 适用表面：`agent-plugkit` CLI
-- 当前交互命令：`install-repo`
-- 行为契约：[`packages/cli/README.md`](../../packages/cli/README.md#agent-plugins-and-client-marketplaces)
-- 最后更新：2026-10-21
+- 当前交互命令：`install`
+- 行为契约：[`packages/cli/README.md`](../../packages/cli/README.md#installing-a-marketplace)
+- 最后更新：2026-12-23
 
 本文是仓库终端呈现的 canonical。它拥有信息层级、键盘映射、状态呈现和可访问性；命令参数、
 来源、目标语义、退出码、幂等性与副作用由 CLI README 和端到端测试共同约束，本文不复制实现细节。
@@ -73,12 +73,23 @@ VS Code 成功行同时提示重新加载窗口；组织策略覆盖用户设置
 
 ## DSH target
 
-DSH 复用 `install-repo` 入口，但没有市场注册 CLI。没有 `--plugin` 时，DSH 目标显示 `[需手动]`，
+DSH 复用 `install` 入口，但没有市场注册 CLI。没有 `--plugin` 时，DSH 目标显示 `[需手动]`，
 恢复入口指向 DSH Web 的 Custom plugin markets；不会打印“已注册”。有 `--plugin` 时，先打印一行
 说明“DSH 没有市场注册 CLI”，然后进入插件安装阶段：每个插件开始前打印
 `dsh plugin --profile <name> add <bundle>`，完成后打印 `[完成] DSH：插件 <name> ...` 或对应失败
 状态。Git 来源要求 `--plugin`，可选 `--dsh-commit`/`--dsh-path`；没有 commit 时先执行
-`git ls-remote HEAD`，再安装 commit-pinned spec。
+`git ls-remote HEAD`，再安装 commit-pinned spec。本地来源的 bundle 与源插件不一致或无法核对时，
+DSH 目标显示 `[失败]` 并写明原因，不执行安装。
+
+## 校验与构建呈现
+
+- `validate` 和 `build` 按插件分组：插件名独占一行，问题缩进列在下面，`✗` 是错误，`⚠` 是提醒。每个问题只占一行，
+  来自外部插件的换行和控制字符会被压成空格。
+- `validate` 接着列出每个客户端得到什么，以及客户端做不到的部分；相同的说明合并成一行。
+- `build` 逐个列出变化的索引，适配包按目录汇总文件数。复制了外部插件时单独提醒，因为副本会随仓库公开。
+- 需要作者自己标记可执行位时，`build` 把完整的 `git add` 命令单独打印一行，可以直接复制运行。文件名来自插件，含有
+  shell 会解释的字符时不拼进命令，每个单独列一行，由作者自己转义。
+- 有错误时先列完全部问题，最后一行给出错误数量，并说明没有写入文件。
 
 ## 窄终端与可访问性
 

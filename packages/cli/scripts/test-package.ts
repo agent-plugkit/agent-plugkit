@@ -1,313 +1,65 @@
-#!/usr/bin/env tsx
-/// <reference types="node" />
+/** npm 包的内容和可用性：从空的 dist 打包，装到临时目录，再用装好的 CLI 走一遍。 */
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-interface PackFile {
-  path: string;
-  mode: number;
-}
-
-interface PackResult {
-  filename: string;
-  files: PackFile[];
-}
-
-function assertInstalledCli(consumerRoot: string, phase: string, expectedVersion: string): void {
-  const installedBin = join(
-    consumerRoot,
-    'node_modules',
-    '.bin',
-    process.platform === 'win32' ? 'agent-plugkit.cmd' : 'agent-plugkit',
-  );
-  const installedVersion = spawnSync(installedBin, ['--version'], { encoding: 'utf-8' });
-  assert.equal(
-    installedVersion.status,
-    0,
-    `${phase} CLI version failed:\n${installedVersion.stdout || ''}${installedVersion.stderr || ''}`,
-  );
-  assert.equal(installedVersion.stdout.trim(), expectedVersion);
-
-  const installedHelp = spawnSync(installedBin, ['--help'], { encoding: 'utf-8' });
-  assert.equal(
-    installedHelp.status,
-    0,
-    `${phase} CLI help failed:\n${installedHelp.stdout || ''}${installedHelp.stderr || ''}`,
-  );
-  assert.match(installedHelp.stdout, /agent-plugkit/);
-}
-
 const cliRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const monorepoRoot = join(cliRoot, '..', '..');
-const expectedCliVersion = (JSON.parse(readFileSync(join(cliRoot, 'package.json'), 'utf-8')) as {
-  version: string;
-}).version;
-const distDir = join(cliRoot, 'dist');
-const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const tsxBin = join(monorepoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-const cliPath = join(cliRoot, 'src', 'cli.ts');
+const temp = mkdtempSync(join(tmpdir(), 'agent-plugkit-package-'));
 
-assert.equal(
-  readFileSync(join(cliRoot, 'LICENSE'), 'utf-8'),
-  readFileSync(join(monorepoRoot, 'LICENSE'), 'utf-8'),
-  'CLI package LICENSE must stay byte-identical to the monorepo license',
-);
-
-assert.equal(existsSync(join(distDir, 'cli.js')), true, 'package test requires a completed build');
-assert.equal(
-  existsSync(join(distDir, '.npmignore')),
-  true,
-  'build must emit dist/.npmignore so local release artifacts stay outside the npm package',
-);
-
-const releaseFixtureRoot = mkdtempSync(join(tmpdir(), 'agent-plugkit-release-'));
-const releasePluginRoot = join(releaseFixtureRoot, 'plugins', 'fixture');
-mkdirSync(join(releasePluginRoot, 'skills', 'fixture'), { recursive: true });
-writeFileSync(
-  join(releaseFixtureRoot, 'marketplace.yaml'),
-  'name: fixture-marketplace\ndescription: Package isolation fixture\norganization: Fixture Team\n',
-);
-writeFileSync(
-  join(releasePluginRoot, 'plugin.yaml'),
-  `name: fixture
-version: "0.1.0"
-description: "Package isolation fixture"
-author:
-  name: "Fixture Team"
-category: tooling
-tags: []
-components:
-  skills:
-    - name: fixture
-      path: skills/fixture
-      description: "Fixture skill"
-`,
-);
-writeFileSync(
-  join(releasePluginRoot, 'skills', 'fixture', 'SKILL.md'),
-  '---\nname: fixture\ndescription: "Fixture skill."\n---\n\n# Fixture\n',
-);
-
-for (const args of [['build', '--all'], ['index'], ['validate', '--all']]) {
-  const result = spawnSync(process.execPath, [tsxBin, cliPath, '--root', releaseFixtureRoot, ...args], {
-    cwd: cliRoot,
-    encoding: 'utf-8',
-  });
-  assert.equal(
-    result.status,
-    0,
-    `${args.join(' ')} fixture failed:\n${result.stdout || ''}${result.stderr || ''}`,
-  );
+function run(directory: string, command: string, ...args: string[]): string {
+  const { status, stdout, stderr } = spawnSync(command, args, { cwd: directory, encoding: 'utf8' });
+  assert.equal(status, 0, `${command} ${args.join(' ')} 失败：\n${stdout}${stderr}`);
+  return stdout;
 }
 
-const release = spawnSync(
-  process.execPath,
-  [tsxBin, cliPath, '--root', releaseFixtureRoot, 'release-local'],
-  {
-    cwd: cliRoot,
-    encoding: 'utf-8',
-  },
-);
+function filesIn(directory: string): string[] {
+  return readdirSync(join(cliRoot, directory), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name !== '.DS_Store')
+    .map((entry) => join(entry.parentPath, entry.name).slice(cliRoot.length + 1));
+}
+
 assert.equal(
-  release.status,
-  0,
-  `release-local fixture failed:\n${release.stdout || ''}${release.stderr || ''}`,
+  readFileSync(join(cliRoot, 'LICENSE'), 'utf8'),
+  readFileSync(join(monorepoRoot, 'LICENSE'), 'utf8'),
+  '两份 LICENSE 必须一致',
 );
 
-const releaseDir = join(releaseFixtureRoot, 'dist', 'release');
-assert.equal(existsSync(join(releaseDir, 'release-manifest.json')), true);
-assert.equal(
-  existsSync(join(releaseDir, '.github', 'plugin', 'marketplace.json')),
-  true,
-);
-assert.equal(
-  existsSync(join(releaseDir, '.cursor-plugin', 'marketplace.json')),
-  true,
-);
-assert.equal(
-  existsSync(join(releaseDir, '.grok-plugin', 'marketplace.json')),
-  true,
-);
-assert.equal(
-  readdirSync(join(releaseFixtureRoot, 'dist')).some((name) => /-release-.*\.tar\.gz$/.test(name)),
-  true,
-  'release-local must create a local archive before npm package isolation is checked',
-);
-mkdirSync(join(releaseDir, 'plugins', 'fixture'), { recursive: true });
-writeFileSync(join(releaseDir, 'plugins', 'fixture', 'server.js'), 'export {};\n');
-
-const packageFixtureRoot = mkdtempSync(join(tmpdir(), 'agent-plugkit-package-'));
-cpSync(distDir, join(packageFixtureRoot, 'dist'), { recursive: true });
-cpSync(join(cliRoot, 'README.md'), join(packageFixtureRoot, 'README.md'));
-cpSync(join(cliRoot, 'LICENSE'), join(packageFixtureRoot, 'LICENSE'));
-cpSync(join(cliRoot, 'package.json'), join(packageFixtureRoot, 'package.json'));
-mkdirSync(join(packageFixtureRoot, 'dist', 'release'), { recursive: true });
-writeFileSync(join(packageFixtureRoot, 'dist', 'release', 'should-not-pack.txt'), 'fixture\n');
-writeFileSync(join(packageFixtureRoot, 'dist', 'fixture-release-archive.tar.gz'), 'fixture\n');
-
-const pack = spawnSync(
-  npmCommand,
-  ['pack', '--dry-run', '--json', '--ignore-scripts', '--silent'],
-  {
-    cwd: packageFixtureRoot,
-    encoding: 'utf-8',
-  },
-);
-
-assert.equal(pack.status, 0, `npm pack failed:\n${pack.stdout || ''}${pack.stderr || ''}`);
-
-const results = JSON.parse(pack.stdout) as PackResult[];
-assert.equal(results.length, 1, 'npm pack should return one package result');
-const paths = results[0].files.map((file) => file.path);
-
-assert.ok(paths.includes('dist/cli.js'), 'npm package must keep the compiled CLI');
-assert.ok(
-  paths.includes('dist/commands/import-skill.js'),
-  'npm package must keep compiled command modules',
-);
-assert.equal(
-  paths.some((path) => path.startsWith('dist/release/')),
-  false,
-  'npm package must exclude dist/release/**',
-);
-assert.equal(
-  paths.some((path) => /^dist\/.*-release-.*\.tar\.gz$/.test(path)),
-  false,
-  'npm package must exclude local release archives',
-);
-assert.equal(
-  paths.some((path) => path.startsWith('marketplace/')),
-  false,
-  'npm package must not contain the marketplace workspace',
-);
-
-const workspacePackRoot = mkdtempSync(join(tmpdir(), 'agent-plugkit-workspace-pack-'));
-rmSync(distDir, { recursive: true, force: true });
-
-const workspacePack = spawnSync(
-  npmCommand,
+// 打包前自动重新构建，包里只有源码的编译结果和 resources/。
+rmSync(join(cliRoot, 'dist'), { recursive: true, force: true });
+const [packed] = JSON.parse(
+  run(monorepoRoot, 'npm', 'pack', '--workspace', 'agent-plugkit', '--json', '--silent', '--pack-destination', temp),
+) as [{ filename: string; files: { path: string; mode: number }[] }];
+assert.deepEqual(
+  packed.files.map(({ path }) => path).sort(),
   [
-    'pack',
-    '--workspace',
-    'agent-plugkit',
-    '--silent',
-    '--pack-destination',
-    workspacePackRoot,
-  ],
-  {
-    cwd: monorepoRoot,
-    encoding: 'utf-8',
-  },
+    'LICENSE',
+    'README.md',
+    'package.json',
+    ...filesIn('resources'),
+    ...filesIn('src').flatMap((path) =>
+      ['.js', '.js.map', '.d.ts'].map((type) => path.replace(/^src(.*)\.ts$/, `dist$1${type}`)),
+    ),
+  ].sort(),
 );
+assert.equal(packed.files.find(({ path }) => path === 'dist/cli.js')?.mode, 0o755);
 
-assert.equal(
-  workspacePack.status,
-  0,
-  `fresh workspace pack failed:\n${workspacePack.stdout || ''}${workspacePack.stderr || ''}`,
-);
-assert.equal(
-  existsSync(join(distDir, 'cli.js')),
-  true,
-  'normal npm pack must run the CLI workspace prepack build',
-);
+// 内置的 plugkit、官方 Schema 和运行时都要能从安装位置找到。
+writeFileSync(join(temp, 'package.json'), '{"private":true}\n');
+run(temp, 'npm', 'install', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', join(temp, packed.filename));
+const cli = join(temp, 'node_modules/.bin/agent-plugkit');
+const { version } = JSON.parse(readFileSync(join(cliRoot, 'package.json'), 'utf8')) as { version: string };
+assert.equal(run(temp, cli, '--version').trim(), version);
+const market = join(temp, 'market');
+mkdirSync(market);
+run(market, cli, 'init', 'demo');
+run(market, cli, 'new', 'guard', '--hooks');
+run(market, cli, 'build');
+run(market, cli, 'build', '--check');
 
-const tarballName = workspacePack.stdout
-  .trim()
-  .split(/\r?\n/)
-  .findLast((line) => line.endsWith('.tgz'));
-assert.ok(tarballName, `workspace pack did not report a tarball:\n${workspacePack.stdout || ''}`);
-const tarballPath = join(workspacePackRoot, tarballName);
-assert.equal(existsSync(tarballPath), true, 'workspace pack must create a real tarball');
-
-const workspacePackListing = spawnSync(
-  npmCommand,
-  ['pack', '--workspace', 'agent-plugkit', '--dry-run', '--json', '--ignore-scripts', '--silent'],
-  {
-    cwd: monorepoRoot,
-    encoding: 'utf-8',
-  },
-);
-assert.equal(
-  workspacePackListing.status,
-  0,
-  `workspace pack listing failed:\n${workspacePackListing.stdout || ''}${workspacePackListing.stderr || ''}`,
-);
-const workspaceResults = JSON.parse(workspacePackListing.stdout) as PackResult[];
-assert.equal(workspaceResults.length, 1, 'workspace pack should return one package result');
-const workspaceCli = workspaceResults[0].files.find((file) => file.path === 'dist/cli.js');
-assert.ok(workspaceCli, 'prepack must rebuild dist/cli.js from a fresh workspace');
-assert.equal(workspaceCli.mode, 0o755, 'packed CLI bin must retain executable mode 0755');
-
-const consumerRoot = mkdtempSync(join(tmpdir(), 'agent-plugkit-consumer-'));
-const consumerCacheRoot = mkdtempSync(join(tmpdir(), 'agent-plugkit-consumer-cache-'));
-writeFileSync(join(consumerRoot, 'package.json'), '{"private":true}\n');
-const onlineInstall = spawnSync(
-  npmCommand,
-  [
-    'install',
-    '--cache',
-    consumerCacheRoot,
-    '--ignore-scripts',
-    '--no-audit',
-    '--no-fund',
-    tarballPath,
-  ],
-  {
-    cwd: consumerRoot,
-    encoding: 'utf-8',
-  },
-);
-assert.equal(
-  onlineInstall.status,
-  0,
-  `packed CLI online install failed:\n${onlineInstall.stdout || ''}${onlineInstall.stderr || ''}`,
-);
-assertInstalledCli(consumerRoot, 'online-installed', expectedCliVersion);
-
-assert.equal(
-  existsSync(join(consumerRoot, 'package-lock.json')),
-  true,
-  'online install must create the lockfile used by the offline reinstall',
-);
-rmSync(join(consumerRoot, 'node_modules'), { recursive: true, force: true });
-
-const offlineInstall = spawnSync(
-  npmCommand,
-  [
-    'ci',
-    '--cache',
-    consumerCacheRoot,
-    '--offline',
-    '--ignore-scripts',
-    '--no-audit',
-    '--no-fund',
-  ],
-  {
-    cwd: consumerRoot,
-    encoding: 'utf-8',
-  },
-);
-assert.equal(
-  offlineInstall.status,
-  0,
-  `packed CLI offline reinstall failed:\n${offlineInstall.stdout || ''}${offlineInstall.stderr || ''}`,
-);
-assertInstalledCli(consumerRoot, 'offline-reinstalled', expectedCliVersion);
-
-console.log(
-  '✓ CLI package is isolated, rebuilt by prepack, installable normally, and reinstallable offline',
-);
+rmSync(temp, { recursive: true, force: true });
+console.log('✓ npm 包内容正确，安装后可以使用');

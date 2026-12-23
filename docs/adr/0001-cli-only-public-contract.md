@@ -1,6 +1,7 @@
 # ADR-0001：第一阶段公开契约只有 CLI，不承诺 Node library API
 
-状态：accepted（2026-07-06；决策形成于首轮 MVP，本文档随定位确认补记）
+状态：accepted（2026-07-06；决策形成于首轮 MVP，本文档随定位确认补记）。其中 `plugin.yaml` 已由
+[ADR-0005](0005-agent-plugins-as-source.md) 取消，配置 schema 现在指 `marketplace.yaml` 和 `dsh.json`。
 
 ## 背景
 

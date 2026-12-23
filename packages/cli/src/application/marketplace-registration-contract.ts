@@ -71,6 +71,16 @@ export interface PluginInstallResult extends TargetRegistrationResult {
   readonly plugin: string;
 }
 
+/** 本地市场里生成好的 DSH bundle。problem 是不能安装的原因。 */
+export interface DshBundle {
+  readonly name: string;
+  readonly path: string;
+  readonly problem?: string;
+}
+
+/** 找到 root 所在市场里点名的 bundle，并核对它们与源插件一致。 */
+export type FindDshBundles = (root: string, names: readonly string[]) => readonly DshBundle[];
+
 export interface MarketplaceRegistrationInspection {
   readonly source: MarketplaceRegistrationSource;
   readonly targets: readonly TargetInspection[];
